@@ -18,6 +18,10 @@
 // in the extern prelude, so every `aurora_voice::` path resolves to it.
 #[cfg(not(feature = "voice"))]
 extern crate aurora_voice_off as aurora_voice;
+// (with voice, the stand-in is a dependency nothing names: cargo's
+// unused_dependencies would flag it)
+#[cfg(feature = "voice")]
+use aurora_voice_off as _;
 
 mod agent;
 mod allocator;
