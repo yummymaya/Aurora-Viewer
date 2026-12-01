@@ -437,7 +437,8 @@ impl Voice {
         // the neighbours joined as for the positions sent
         (v.avatar.0, v.listener.0) = held_place(&mut self.last_place, v.placed, v.avatar.0, v.listener.0);
         // microphone: open while voice is on in world, or for the settings meter
-        let want_mic = v.enabled && (v.in_world || v.tuning);
+        // (never in a build without voice: nothing would read it)
+        let want_mic = cfg!(feature = "voice") && v.enabled && (v.in_world || v.tuning);
         // with "Better in-world audio", the device itself is closed while
         // muted; this frame's connection state is last frame's
         let capturing = self.mic_gate.update(
@@ -942,7 +943,9 @@ pub(crate) fn listener_rotation(view: glam::Mat4) -> Quat {
     .normalize()
 }
 
-#[cfg(test)]
+// The sessions' own behaviour (Vivox refused, neighbours joined) needs the
+// real voice crate.
+#[cfg(all(test, feature = "voice"))]
 mod tests {
     use super::*;
 

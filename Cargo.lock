@@ -762,6 +762,7 @@ dependencies = [
  "aurora-updater",
  "aurora-version",
  "aurora-voice",
+ "aurora-voice-off",
  "base64 0.23.1",
  "bevy_mikktspace",
  "block2 0.6.2",
@@ -854,6 +855,18 @@ dependencies = [
  "tokio",
  "uuid",
  "webrtc",
+]
+
+[[package]]
+name = "aurora-voice-off"
+version = "0.1.0"
+dependencies = [
+ "aurora-audio",
+ "glam 0.34.3",
+ "log",
+ "reqwest",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]

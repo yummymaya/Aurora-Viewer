@@ -14,6 +14,11 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+// A build without the `voice` feature: the stand-in takes aurora-voice's name
+// in the extern prelude, so every `aurora_voice::` path resolves to it.
+#[cfg(not(feature = "voice"))]
+extern crate aurora_voice_off as aurora_voice;
+
 mod agent;
 mod allocator;
 mod alt_codes;

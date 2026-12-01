@@ -34,7 +34,11 @@ aurora-net = { version = "0.1.0", path = "../aurora-net" }
 aurora-prim = { version = "0.1.0", path = "../aurora-prim" }
 aurora-proxy = { version = "0.1.0", path = "../aurora-proxy" }
 aurora-render = { version = "0.1.0", path = "../aurora-render" }
-aurora-voice = { version = "0.1.0", path = "../aurora-voice" }
+# Voice (WebRTC, Opus) with the `voice` feature, on by default; without it
+# (`--no-default-features`), aurora-voice-off stands in under the same name
+# (main.rs) and no session ever connects.
+aurora-voice = { version = "0.1.0", path = "../aurora-voice", optional = true }
+aurora-voice-off = { version = "0.1.0", path = "../aurora-voice-off" }
 aurora-version = { version = "0.1.0", path = "../aurora-version" }
 crossbeam-channel = "0.5.17"
 directories = "6.0.0"
@@ -196,6 +200,10 @@ async-io = "2.6.0"
 futures-lite = "2.6.1"
 
 [features]
+default = ["voice"]
+# Second Life voice. Off (`cargo build -p aurora-viewer --no-default-features`)
+# leaves WebRTC and the Opus codec out of the build, and the microphone closed.
+voice = ["dep:aurora-voice"]
 # The Khronos OpenXR loader built into the exe (needs CMake): the published
 # Windows viewer (release.yml); local builds load the runtime's loader.
 xr-static-loader = ["aurora-render/xr-static-loader"]

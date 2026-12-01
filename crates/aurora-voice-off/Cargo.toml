@@ -1,0 +1,21 @@
+[package]
+name = "aurora-voice-off"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Stand-in for aurora-voice in a build without voice: the same items, and a session that never connects."
+
+# Only crates the viewer already depends on, at its versions, so that a build
+# without voice adds nothing to the tree (no WebRTC, no Opus).
+[dependencies]
+aurora-audio = { version = "0.1.0", path = "../aurora-audio" }
+glam = "0.34.1"
+log = "0.4.34"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+tokio = { version = "1", default-features = false, features = ["rt"] }
+uuid = { version = "1.27.0", features = ["v4"] }
+
+[lints]
+workspace = true

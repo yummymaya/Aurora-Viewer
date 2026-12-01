@@ -158,6 +158,11 @@ cargo build --release --locked -p aurora-viewer
 ./target/release/aurora-viewer
 ```
 
+To build without voice, add `--no-default-features` to the `cargo build`
+line: WebRTC and the Opus codec stay out of the build, the microphone is
+never opened, and the voice status reads "Voice not supported: not included
+in this build".
+
 `AURORA_DEMO=1 ./target/release/aurora-viewer` starts the offline demo,
 without the network. To build the application itself as the release does,
 run `pwsh ./scripts/package-macos.ps1 -Exe target/release/aurora-viewer -Out "Aurora Viewer.app"`
