@@ -854,6 +854,7 @@ impl App {
             }
             Action::Running { target, running } => {
                 self.script_editors.request_running(target, running);
+                self.recompile_run_asked(target, running);
                 if let Some(info) = self.script_info(target).filter(|i| i.can_edit) {
                     self.send(NetCommand::Build(BuildCmd::SetScriptRunning {
                         handle: info.handle,
@@ -1036,6 +1037,10 @@ impl App {
             }
         }
         if let Ok(saved) = result {
+            // compiled: a recompile has nothing left to take up again;
+            // failed: its state is the one this editor keeps
+            let resume = !saved.compiled && self.script_editors.running_intent(target).is_some_and(|(on, _)| on);
+            self.recompile_resume(target, resume);
             self.script_asset_saved(target, &saved);
         }
     }

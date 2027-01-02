@@ -255,6 +255,6 @@ impl App {
             self.object_menu_answer_yes();
         }
         // tall enough for all three, as an owner would drag it
-        ui::widgets::size_floater(&self.egui_ctx, "script_queue", egui::vec2(540.0, 600.0));
+        ui::widgets::size_floater(&self.egui_ctx, "script_queue", egui::vec2(700.0, 600.0));
     }
 }

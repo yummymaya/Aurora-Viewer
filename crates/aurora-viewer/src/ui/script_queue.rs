@@ -57,6 +57,11 @@ pub enum QueueEvent {
     RemoveObject(uuid::Uuid),
 }
 
+/// The size a recompile's window opens at: wide enough for the labels of its
+/// footer's buttons in every language (French needs 648 points), with room
+/// for those whose labels are not translated yet.
+const RECOMPILE_SIZE: Vec2 = Vec2::new(700.0, 460.0);
+
 /// Draw the window; false once it is closed (the queue stops there, like
 /// the coroutine of a closed floater), with what its buttons asked for.
 /// `lua_scripts`: the region runs SLua, so the Lua targets can be chosen.
@@ -73,7 +78,7 @@ pub fn show(
     let mut events = Vec::new();
     let done = queue.done && recompile.is_none_or(Recompile::finished);
     let size = if recompile.is_some() {
-        Vec2::new(540.0, 460.0)
+        RECOMPILE_SIZE
     } else {
         Vec2::new(300.0, 400.0)
     };
@@ -998,7 +1003,7 @@ mod tests {
         let close = aurora_i18n::tr!("common-close");
         crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
             "script_queue",
-            &[Vec2::new(540.0, 460.0), Vec2::new(300.0, 260.0)],
+            &[RECOMPILE_SIZE, Vec2::new(300.0, 260.0)],
             &[(1.0, 1.0), (1.25, 1.0), (1.5, 1.0), (1.0, 1.4), (1.0, 2.0)],
             recompile,
             |(queue, r), ctx, p| {
@@ -1020,27 +1025,73 @@ mod tests {
         );
     }
 
-    /// Wide, the footer's buttons say what they do; too narrow for that,
-    /// they keep their icons alone.
+    /// As the window opens, the footer's buttons say what they do; too
+    /// narrow for that, they keep their icons alone. How wide their labels
+    /// are follows the language, which every test of a run shares: each
+    /// language in turn, in a run of this test alone.
     #[test]
     fn a_narrow_window_keeps_the_footer_icons_alone() {
+        const ALONE: &str = "AURORA_TEST_RECOMPILE_FOOTER_LANGUAGES_ALONE";
+        if std::env::var_os(ALONE).is_none() {
+            let path = concat!(module_path!(), "::a_narrow_window_keeps_the_footer_icons_alone");
+            let (_, name) = path.split_once("::").expect("test module path");
+            let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args([name, "--exact", "--test-threads=1"])
+                .env(ALONE, "1")
+                .output()
+                .expect("the test binary starts");
+            let stdout = String::from_utf8_lossy(&run.stdout);
+            let stderr = String::from_utf8_lossy(&run.stderr);
+            assert!(run.status.success(), "the run in each language failed:\n{stdout}\n{stderr}");
+            assert!(stdout.contains("1 passed"), "the run in each language ran this test:\n{stdout}");
+            return;
+        }
+        for (language, _) in aurora_i18n::available_languages() {
+            aurora_i18n::select(language, None);
+            assert_eq!(aurora_i18n::language(), language);
+            the_footer_has_its_labels_or_its_icons(language);
+        }
+    }
+
+    fn the_footer_has_its_labels_or_its_icons(language: &str) {
         let close = aurora_i18n::tr!("common-close");
         let copy = aurora_i18n::tr!("script-queue-copy-report");
-        for (size, labels) in [(Vec2::new(540.0, 460.0), true), (Vec2::new(300.0, 260.0), false)] {
-            crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
-                "script_queue",
-                &[size],
-                &[(1.0, 1.0)],
-                recompile,
-                |(queue, r), ctx, p| {
-                    show(ctx, p, 0, queue, Some(r), true);
-                },
-                |_, _, case, _, texts| {
-                    let drawn = |text: &str| texts.iter().any(|t| t.source == text);
-                    assert_eq!(drawn(close), labels, "{case}: Close by its label");
-                    assert_eq!(drawn(copy), labels, "{case}: Copy report by its label");
-                },
+        // the split button's label: the failures again, else each target
+        for target in [
+            None,
+            Some(CompileTarget::Mono),
+            Some(CompileTarget::Lsl2),
+            Some(CompileTarget::LslLuau),
+            Some(CompileTarget::Luau),
+        ] {
+            let face = target.map_or_else(
+                || aurora_i18n::tr!("script-queue-retry-failed").to_string(),
+                |t| aurora_i18n::tr!("script-queue-recompile-for", target = short_target(t)).to_string(),
             );
+            for (size, labels) in [(RECOMPILE_SIZE, true), (Vec2::new(300.0, 260.0), false)] {
+                crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
+                    "script_queue",
+                    &[size],
+                    &[(1.0, 1.0)],
+                    || {
+                        let (queue, mut r) = recompile();
+                        if let Some(target) = target {
+                            r.target = target;
+                            r.rows[1].outcome = Some(Outcome::Compiled { warnings: vec![] });
+                        }
+                        (queue, r)
+                    },
+                    |(queue, r), ctx, p| {
+                        show(ctx, p, 0, queue, Some(r), true);
+                    },
+                    |_, _, case, _, texts| {
+                        let drawn = |text: &str| texts.iter().any(|t| t.source == text);
+                        for label in [close, copy, &face] {
+                            assert_eq!(drawn(label), labels, "{language}, {case}: {label} by its label");
+                        }
+                    },
+                );
+            }
         }
     }
 
@@ -1048,7 +1099,7 @@ mod tests {
     fn an_object_with_a_failure_opens_and_one_for_another_target_says_it() {
         crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
             "script_queue",
-            &[Vec2::new(540.0, 460.0)],
+            &[RECOMPILE_SIZE],
             &[(1.0, 1.0)],
             recompile,
             |(queue, r), ctx, p| {
@@ -1058,7 +1109,8 @@ mod tests {
                 let drawn = |text: &str| texts.iter().filter(|t| t.source == text).count();
                 assert_eq!(drawn("(12, 4) : ERROR : Syntax error"), 1, "{case}: the door opened by itself");
                 assert_eq!(drawn("script 0.lsl"), 1, "{case}: the lamp stays folded");
-                assert_eq!(drawn("Lamp · Legacy"), 1, "{case}: the lamp's own target");
+                let lamp = format!("Lamp · {}", short_target(CompileTarget::Lsl2));
+                assert_eq!(drawn(&lamp), 1, "{case}: the lamp's own target");
                 assert_eq!(drawn("Door"), 1, "{case}: the window's target is not repeated");
                 assert_eq!(
                     drawn(aurora_i18n::tr!("script-queue-compiled")),
@@ -1119,7 +1171,7 @@ mod tests {
     fn a_linkset_hangs_its_prims_with_scripts_under_its_root() {
         crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
             "script_queue",
-            &[Vec2::new(540.0, 600.0)],
+            &[Vec2::new(RECOMPILE_SIZE.x, 600.0)],
             &[(1.0, 1.0)],
             || linkset_recompile(&[(10, "HUD", 1, false), (11, "Hanger", 0, false), (12, "Browser", 2, true)]),
             |(queue, r), ctx, p| {
@@ -1137,7 +1189,7 @@ mod tests {
         // only the root has scripts: they hang straight under the linkset
         crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
             "script_queue",
-            &[Vec2::new(540.0, 460.0)],
+            &[RECOMPILE_SIZE],
             &[(1.0, 1.0)],
             || linkset_recompile(&[(20, "Box", 2, true), (21, "Lid", 0, false)]),
             |(queue, r), ctx, p| {
@@ -1182,7 +1234,7 @@ mod tests {
     fn an_object_and_its_scripts_share_one_pitch() {
         crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
             "script_queue",
-            &[Vec2::new(540.0, 460.0)],
+            &[RECOMPILE_SIZE],
             &[(1.0, 1.0), (1.0, 1.4)],
             recompile,
             |(queue, r), ctx, p| {
@@ -1214,7 +1266,7 @@ mod tests {
     fn errors_stand_under_the_name_of_their_script() {
         crate::ui::widgets::steady_tests::assert_window_steady_at_scales(
             "script_queue",
-            &[Vec2::new(540.0, 460.0)],
+            &[RECOMPILE_SIZE],
             &[(1.0, 1.0), (1.0, 1.4)],
             recompile,
             |(queue, r), ctx, p| {

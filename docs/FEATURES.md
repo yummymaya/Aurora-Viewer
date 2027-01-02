@@ -384,6 +384,13 @@ simulator's physics.
 - **A particle editor**: Build › Edit particles shapes an effect on the
   selected prim, live, then puts the matching script into it or copies it,
   with no `llParticleSystem` written by hand.
+- **Recompile many scripts at once**: right-click an object › Recompile
+  scripts, and add as many objects as you like to the same window. It
+  compiles their scripts one after another, for Mono, LSL Legacy or Lua, and
+  shows each object with its scripts and their errors. Fix what failed, then
+  run only the failures again. With the preprocessor on, a file they
+  `#include` is read again, so one change reaches every script in the window
+  that uses it.
 - **Animation explorer**: World › Animation explorer shows which object or
   resident plays an animation on you, previews it on a stand-in avatar, and
   stops it, revokes the object's permissions or blocks it for good.

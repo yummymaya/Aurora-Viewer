@@ -264,7 +264,7 @@ pub struct ObjectFacts {
     pub scripts: bool,
     pub mono: bool,
     /// EditableSelectedLua: the script actions on a region that runs SLua
-    /// (is_lua_scripts_enabled), for the Lua and LSL on Luau recompiles.
+    /// (is_lua_scripts_enabled), for the Lua and LSL on Lua recompiles.
     pub lua: bool,
     /// Our attachment's inventory item is a favorite (None: not known).
     pub favorite: Option<bool>,

@@ -133,7 +133,7 @@ pub struct Editor {
     recompile_allowed: bool,
     /// Compile errors of a recompile (`build::recompile`) to show once the
     /// source is there, so that a click on one goes to its line.
-    reported: Option<(Vec<String>, Option<String>)>,
+    reported: Option<Report>,
     processor_settings: settings::ScriptSettings,
     processor_environment: preprocessor::Environment,
     processing: Option<preprocessor::Job>,
@@ -333,6 +333,15 @@ struct PendingInclude {
     reply: std::sync::mpsc::Sender<Result<preprocessor::Include, String>>,
 }
 
+/// A script's failed recompile, for its editor.
+pub struct Report {
+    pub errors: Vec<String>,
+    /// The text it uploaded.
+    pub uploaded: Option<String>,
+    /// The script was to run: the region stopped it for the failure.
+    pub running: bool,
+}
+
 /// A recompile's errors in the editor: the status and list of a failed
 /// save, counted in the text that recompile uploaded: a processed text
 /// (by that recompile, where an include may have changed since the
@@ -340,8 +349,10 @@ struct PendingInclude {
 /// source it decodes to, else the source. Only while the editor still
 /// holds the revision the recompile uploaded: once the script was saved
 /// again, by the editor or elsewhere, the errors are of an older text and
-/// the editor keeps its own state.
-fn show_reported(e: &mut Editor, (errors, uploaded): (Vec<String>, Option<String>)) {
+/// the editor keeps its own state. The running state from before the
+/// failure is kept as after a failed save, unless the user chose one since.
+fn show_reported(e: &mut Editor, report: Report) {
+    let Report { errors, uploaded, running } = report;
     if let Some(text) = &uploaded
         && preprocessor::decode(text) != e.baseline
     {
@@ -353,6 +364,12 @@ fn show_reported(e: &mut Editor, (errors, uploaded): (Vec<String>, Option<String
     // the compiler's own lines: none was mapped to the source by an
     // earlier save
     e.tools.error_in_source.clear();
+    if !(e.compile_failed && e.recovery_choice_explicit) {
+        e.resume_running = e.requested_running.unwrap_or(running);
+        // the region's "stopped" is the failure's, not a choice
+        e.compile_failure_stop_pending = e.resume_running;
+        e.recovery_in_flight = None;
+    }
     e.compile_failed = true;
     e.status = aurora_i18n::tr!("script-compile-failed").into();
     e.tools.diagnostics_processed = processed.is_some();
@@ -836,8 +853,8 @@ impl Editors {
                 e.compile_failed = false;
                 e.errors.clear();
                 e.status.clear();
-                if let Some(errors) = e.reported.take() {
-                    show_reported(e, errors);
+                if let Some(report) = e.reported.take() {
+                    show_reported(e, report);
                 }
             }
             Err(reason) => e.status = reason,
@@ -861,6 +878,32 @@ impl Editors {
         }
     }
 
+    /// A recompile compiled `target`, which its editor showed as failed:
+    /// the failure is over, and the script runs or not as it was saved,
+    /// until the region says so. An editor with changes keeps its own state.
+    pub fn recompile_succeeded(&mut self, target: ScriptTarget, running: bool) {
+        // a failure waiting for the source is over too
+        if let Some(e) = self.documents.iter_mut().find(|e| e.target == target) {
+            e.reported = None;
+        }
+        let Some(e) = self
+            .documents
+            .iter_mut()
+            .find(|e| e.target == target && e.compile_failed && e.loaded && e.saving.is_none() && !e.dirty())
+        else {
+            return;
+        };
+        e.compile_failed = false;
+        e.errors.clear();
+        e.tools.error_in_source.clear();
+        e.status = aurora_i18n::tr!("script-saved").into();
+        e.resume_running = false;
+        e.recovery_choice_explicit = false;
+        e.compile_failure_stop_pending = false;
+        e.recovery_in_flight = Some(running);
+        e.running_confirmation_retry = true;
+    }
+
     /// Whether an editor of `target` is open.
     pub fn holds(&self, target: ScriptTarget) -> bool {
         self.documents.iter().any(|e| e.target == target)
@@ -871,7 +914,7 @@ impl Editors {
     /// loaded), if the editor still holds that revision. Not while the
     /// editor saves: its own answer is newer, and the save keeps the way
     /// its errors are read (processed text or source) until it comes.
-    pub fn report_errors(&mut self, target: ScriptTarget, errors: Vec<String>, uploaded: Option<String>) {
+    pub fn report_errors(&mut self, target: ScriptTarget, report: Report) {
         let Some(e) = self.documents.iter_mut().find(|e| e.target == target) else {
             return;
         };
@@ -879,9 +922,9 @@ impl Editors {
             return;
         }
         if e.loaded && e.loading.is_none() {
-            show_reported(e, (errors, uploaded));
+            show_reported(e, report);
         } else {
-            e.reported = Some((errors, uploaded));
+            e.reported = Some(report);
         }
     }
 
@@ -3441,6 +3484,81 @@ print(\"bye\")"
         assert_eq!(upload_running, Some(true), "recovery must retain the newer Run request");
     }
 
+    fn report(errors: Vec<String>, uploaded: Option<String>) -> Report {
+        Report {
+            errors,
+            uploaded,
+            running: false,
+        }
+    }
+
+    /// The region stops a script whose recompile failed: opened from the
+    /// recompile's window (the region's "stopped" before or after the
+    /// source) or open already, its next save takes up the state it had.
+    #[test]
+    fn a_script_whose_recompile_failed_runs_again_once_its_editor_saves_it() {
+        for (n, was_running, stopped_first) in [(90, true, true), (91, true, false), (92, false, true)] {
+            let target = target(n);
+            let mut editors = Editors::default();
+            let load = editors.open(target, "Main".into(), true, true, 0).unwrap();
+            if stopped_first {
+                editors.running(target, false, Some(CompileTarget::Mono));
+            }
+            editors.report_errors(
+                target,
+                Report {
+                    running: was_running,
+                    ..report(vec!["(1, 1) : ERROR : Syntax error".into()], Some("default {}".into()))
+                },
+            );
+            editors.loaded(load, target, Ok("default {}".into()));
+            editors.running(target, false, Some(CompileTarget::Mono));
+            assert_eq!(editors.documents[0].resume_running, was_running, "Run after successful compile");
+            assert_eq!(editors.running_intent(target).map(|(on, _)| on), Some(was_running));
+            // the user unticks it: a later report leaves that choice
+            editors.documents[0].set_resume_running(!was_running);
+            editors.report_errors(
+                target,
+                Report {
+                    running: was_running,
+                    ..report(vec![], Some("default {}".into()))
+                },
+            );
+            assert_eq!(editors.documents[0].resume_running, !was_running, "the user's choice");
+        }
+    }
+
+    /// Recompiled with success, the script is no longer shown as failed in
+    /// its editor, and a save before the region's answer keeps it running;
+    /// an editor with changes is left as it is.
+    #[test]
+    fn a_recompile_that_compiles_ends_the_failure_its_editor_shows() {
+        for (n, changed) in [(93, false), (94, true)] {
+            let target = target(n);
+            let mut editors = Editors::default();
+            let load = editors.open(target, "Main".into(), true, true, 0).unwrap();
+            editors.loaded(load, target, Ok("default {}".into()));
+            editors.running(target, false, Some(CompileTarget::Mono));
+            editors.report_errors(
+                target,
+                Report {
+                    running: true,
+                    ..report(vec!["(1, 1) : ERROR : Syntax error".into()], Some("default {}".into()))
+                },
+            );
+            if changed {
+                editors.documents[0].source.push(' ');
+            }
+            editors.recompile_succeeded(target, true);
+            let e = &editors.documents[0];
+            assert_eq!(e.compile_failed, changed);
+            assert_eq!(e.errors.is_empty(), !changed);
+            assert_eq!(e.running_intent(), Some(true), "it runs in both");
+            editors.running(target, true, Some(CompileTarget::Mono));
+            assert_eq!(editors.documents[0].running_intent().is_none(), !changed, "confirmed");
+        }
+    }
+
     /// A recompile for another target while the editor is open: the next
     /// save keeps that target, but a target the user picked in the editor
     /// stays, and so does that of a save under way.
@@ -3481,21 +3599,27 @@ print(\"bye\")"
         // count in that text, not in what the editor's last save processed
         editors.documents[0].tools.processed_source = "older upload".into();
         let processed = "//start_unprocessed_text\n/*default {}*/\n//end_unprocessed_text\ndefault { }\n";
-        editors.report_errors(target, vec!["(1, 1) : ERROR : Syntax error".into()], Some(processed.into()));
+        editors.report_errors(target, report(vec!["(1, 1) : ERROR : Syntax error".into()], Some(processed.into())));
         let e = &editors.documents[0];
         assert!(e.compile_failed);
         assert!(e.tools.error_in_source.is_empty(), "the compiler's own lines");
         assert!(e.tools.diagnostics_processed);
         assert_eq!(e.tools.processed_source, processed);
         // uploaded as the source: they count in the source
-        editors.report_errors(target, vec!["(1, 1) : ERROR : Syntax error".into()], Some("default {}".into()));
+        editors.report_errors(
+            target,
+            report(vec!["(1, 1) : ERROR : Syntax error".into()], Some("default {}".into())),
+        );
         assert!(!editors.documents[0].tools.diagnostics_processed);
         // the errors of an older revision leave the editor as it is
         let e = &mut editors.documents[0];
         e.compile_failed = false;
         e.errors.clear();
         e.status.clear();
-        editors.report_errors(target, vec!["(3, 3) : ERROR : Old".into()], Some("default { old() {} }".into()));
+        editors.report_errors(
+            target,
+            report(vec!["(3, 3) : ERROR : Old".into()], Some("default { old() {} }".into())),
+        );
         let e = &editors.documents[0];
         assert!(
             !e.compile_failed && e.errors.is_empty() && e.status.is_empty(),
@@ -3508,7 +3632,7 @@ print(\"bye\")"
             let e = &editors.documents[0];
             (e.status.clone(), e.tools.diagnostics_processed)
         };
-        editors.report_errors(target, vec!["(2, 2) : ERROR : Other".into()], Some("default {}".into()));
+        editors.report_errors(target, report(vec!["(2, 2) : ERROR : Other".into()], Some("default {}".into())));
         let e = &editors.documents[0];
         assert!(e.saving.is_some());
         assert_eq!(e.status, status);
@@ -3524,7 +3648,7 @@ print(\"bye\")"
         let mut editors = Editors::default();
         for (t, uploaded) in [(older, "default { old() {} }"), (current, "default {}")] {
             let load = editors.open(t, "Main".into(), true, true, 0).unwrap();
-            editors.report_errors(t, vec!["(1, 1) : ERROR : Syntax error".into()], Some(uploaded.into()));
+            editors.report_errors(t, report(vec!["(1, 1) : ERROR : Syntax error".into()], Some(uploaded.into())));
             editors.loaded(load, t, Ok("default {}".into()));
         }
         let e = editors.documents.iter().find(|e| e.target == older).unwrap();

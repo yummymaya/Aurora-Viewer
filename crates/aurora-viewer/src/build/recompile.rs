@@ -147,6 +147,11 @@ pub struct Row {
     /// earlier save).
     pub uploaded: Option<String>,
     pub outcome: Option<Outcome>,
+    /// It was to run when its compile failed: the region stops such a
+    /// script and then reports it stopped, so this is kept until it
+    /// compiles (as the editor does, `Editor::resume_running`), or until it
+    /// is stopped from here ([`Recompile::run_asked`]).
+    resume: bool,
     flags: u32,
     can_edit: bool,
     experiences: bool,
@@ -156,6 +161,11 @@ impl Row {
     /// The item's flags: their low byte is the script's language.
     pub fn flags(&self) -> u32 {
         self.flags
+    }
+
+    /// Its failed compile stopped it: it is to run once it compiles.
+    pub fn resumes(&self) -> bool {
+        self.resume
     }
 
     /// The row as plain text, for the clipboard: the script, then its
@@ -280,6 +290,14 @@ struct LetGo {
     since: Instant,
     compile: CompileTarget,
     read: Option<Revision>,
+    sent: Sent,
+}
+
+/// What a save was sent with, for an editor its script is open in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    pub running: bool,
+    pub uploaded: Option<String>,
 }
 
 struct PendingInclude {
@@ -396,6 +414,7 @@ impl Recompile {
                 preprocessed: false,
                 uploaded: None,
                 outcome: None,
+                resume: false,
                 flags: c.flags,
                 can_edit: c.can_edit,
                 experiences: c.experiences,
@@ -499,6 +518,55 @@ impl Recompile {
         true
     }
 
+    /// The running state the save about to be sent as `request` gives its
+    /// script: a Run or Stop asked from here and not confirmed yet
+    /// (`asked`), else what the region said last (`told`), but for a script
+    /// its failed compile stopped, which runs again.
+    pub fn running_to_save(&mut self, request: Uuid, asked: Option<bool>, told: Option<bool>) -> Option<bool> {
+        let c = self.current.as_mut()?;
+        if !matches!(c.stage, Stage::Saving(r) if r == request) {
+            return None;
+        }
+        c.running = asked.unwrap_or_else(|| told.unwrap_or(c.running) || self.rows[c.row].resume);
+        Some(c.running)
+    }
+
+    /// What the save sent as `request` gave, until its answer.
+    pub fn sent(&self, request: Uuid) -> Option<Sent> {
+        if let Some(let_go) = self.let_go.get(&request) {
+            return Some(let_go.sent.clone());
+        }
+        let c = self.current.as_ref()?;
+        matches!(c.stage, Stage::Saving(r) if r == request).then(|| Sent {
+            running: c.running,
+            uploaded: self.rows[c.row].uploaded.clone(),
+        })
+    }
+
+    /// `target` was started or stopped from here. Started, it only stays to
+    /// be taken up again if its compile failed: the region is believed for
+    /// the others, which may stop by themselves.
+    pub fn run_asked(&mut self, target: ScriptTarget, on: bool) {
+        let failed = |r: &Row| r.resume || matches!(r.outcome, Some(Outcome::Failed { .. }));
+        if !on || self.rows.iter().any(|r| r.target == target && failed(r)) {
+            self.resume(target, on);
+        }
+    }
+
+    /// Whether `target` is to run once it compiles, as its editor's save
+    /// left it (compiled: nothing is left to take up again).
+    pub fn resume(&mut self, target: ScriptTarget, on: bool) {
+        for row in self.rows.iter_mut().filter(|r| r.target == target) {
+            row.resume = on;
+        }
+        // its save is sent: what its failure will have stopped
+        if let Some(c) = self.current.as_mut()
+            && self.rows[c.row].target == target
+        {
+            c.running = on;
+        }
+    }
+
     /// The script saved as `request` was saved again since, by its editor:
     /// such a save was answered, or the asset it has now is neither the one
     /// the save was made from nor the one it gave (`saved`).
@@ -567,6 +635,10 @@ impl Recompile {
                             since: Instant::now(),
                             compile: self.rows[c.row].compile,
                             read: c.read,
+                            sent: Sent {
+                                running: c.running,
+                                uploaded: self.rows[c.row].uploaded.clone(),
+                            },
                         },
                     );
                 } else {
@@ -704,8 +776,17 @@ impl Recompile {
         let (id, compile) = (self.objects[at].id, self.objects[at].compile);
         match redo {
             Redo::All => {
+                // the new rows keep what a failure stopped
+                let resumed: Vec<Uuid> = self
+                    .object_rows(id)
+                    .filter(|(_, r)| r.resume)
+                    .filter_map(|(_, r)| find_again(r.target.item, &r.script, scripts.iter().map(|c| (c.target.item, c.name.as_str()))))
+                    .collect();
                 self.drop_rows(id);
                 self.add(compile, scripts);
+                for row in self.rows.iter_mut().filter(|r| r.target.object == id) {
+                    row.resume = resumed.contains(&row.target.item);
+                }
             }
             Redo::Failed => {
                 for row in self.rows.iter_mut().filter(|r| r.target.object == id) {
@@ -823,7 +904,7 @@ impl Recompile {
                         }
                         break;
                     };
-                    current.running = is_running;
+                    current.running = is_running || self.rows[current.row].resume;
                     current.since = now;
                     if self.rows[current.row].experiences {
                         let request = Uuid::new_v4();
@@ -1048,7 +1129,14 @@ impl Recompile {
             },
             Err(reason) => Outcome::Error(reason.clone()),
         };
-        let object = self.rows[current.row].target.object;
+        let row = &mut self.rows[current.row];
+        match &outcome {
+            Outcome::Compiled { .. } | Outcome::Saved { .. } => row.resume = false,
+            Outcome::Failed { .. } => row.resume = current.running,
+            // not saved: as it was
+            Outcome::Error(_) | Outcome::Skipped(_) => {}
+        }
+        let object = row.target.object;
         self.finish(outcome);
         // the save's answer lists the object when it is its last script
         // (and no other listing waits for the poll); otherwise the poll
@@ -1377,6 +1465,108 @@ mod tests {
         next(&mut q, now);
         assert_eq!(compile_current(&mut q, now).compile, CompileTarget::Lsl2, "the lamp's own target");
         assert!(q.finished());
+    }
+
+    /// Runs the one script of `q` to its save with a region that reports
+    /// `told`, as the app does; the save answers `compiled`. Whether it was
+    /// saved as running.
+    fn run_told(q: &mut Recompile, now: Instant, told: bool, compiled: bool) -> bool {
+        for _ in 0..500 {
+            for need in q.poll(now, |_| Some(told)) {
+                match need {
+                    Need::Load { request, .. } => assert!(q.loaded(request, Ok("x".into()), now)),
+                    Need::Save { request, options, .. } => {
+                        // the region's last word is asked again at the save
+                        let on = q.running_to_save(request, None, Some(told)).expect("its save");
+                        assert_eq!(on, options.running);
+                        assert_eq!(q.sent(request).map(|s| s.running), Some(on));
+                        assert!(q.saved(request, &saved(compiled, &["(1, 1) : ERROR : Syntax error"])));
+                        return on;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        panic!("no save came");
+    }
+
+    /// The region stops a script that fails to compile and then reports it
+    /// stopped: run again, by its failures or the whole object (its rows
+    /// made anew, its item listed under another id), it is saved as
+    /// running, through a second failure too, until it compiles.
+    #[test]
+    fn a_running_script_that_failed_runs_again_once_it_compiles() {
+        let now = Instant::now();
+        for redo in [Redo::Failed, Redo::All] {
+            let mut q = queue(CompileTarget::Mono, false);
+            let (door, scripts) = object(100, &[1]);
+            q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+            q.listed(door, scripts.clone());
+            assert!(run_told(&mut q, now, true, false), "it ran");
+            for (item, compiled) in [(11, false), (12, true)] {
+                let mut again = scripts.clone();
+                again[0].target.item = Uuid::from_u128(item);
+                q.queue_object(door, "Door".into(), CompileTarget::Mono, redo);
+                q.listed(door, again);
+                assert!(run_told(&mut q, now, false, compiled), "{redo:?}: the failure stopped it");
+            }
+            // it compiled: stopped since, it stays stopped
+            q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+            q.listed(door, scripts);
+            assert!(!run_told(&mut q, now, false, true), "{redo:?}: the region is believed again");
+        }
+    }
+
+    #[test]
+    fn a_stopped_script_that_failed_or_one_stopped_since_stays_stopped() {
+        let now = Instant::now();
+        let (door, scripts) = object(100, &[1]);
+        let target = scripts[0].target;
+        let failed = |told| {
+            let mut q = queue(CompileTarget::Mono, false);
+            q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+            q.listed(door, scripts.clone());
+            assert_eq!(run_told(&mut q, now, told, false), told);
+            q
+        };
+        let again = |mut q: Recompile| {
+            q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::Failed);
+            q.listed(door, scripts.clone());
+            run_told(&mut q, now, false, true)
+        };
+        assert!(!again(failed(false)), "stopped before its failure");
+        let mut q = failed(true);
+        q.run_asked(target, false);
+        assert!(!again(q), "stopped by the user since");
+        let mut q = failed(false);
+        q.run_asked(target, true);
+        assert!(again(q), "started by the user since");
+        let mut q = failed(true);
+        q.resume(target, false);
+        assert!(!again(q), "its editor compiled it, then it stopped");
+    }
+
+    /// A Run or Stop not confirmed yet wins over what the region says, and
+    /// is what a failure then takes up again.
+    #[test]
+    fn a_run_or_stop_asked_wins_at_the_save() {
+        let now = Instant::now();
+        for asked in [true, false] {
+            let mut q = queue(CompileTarget::Mono, false);
+            q.add(q.target, [script(1, 0, true, false)]);
+            q.poll(now, |_| None);
+            let [Need::Load { request, .. }] = q.poll(now, |_| Some(!asked))[..] else {
+                panic!()
+            };
+            q.loaded(request, Ok("x".into()), now);
+            let [Need::Save { request, .. }] = q.poll(now, |_| Some(!asked))[..] else {
+                panic!()
+            };
+            assert_eq!(q.running_to_save(Uuid::from_u128(5), Some(asked), None), None, "another save");
+            assert_eq!(q.running_to_save(request, Some(asked), Some(!asked)), Some(asked));
+            q.saved(request, &saved(false, &[]));
+            assert_eq!(q.rows[0].resumes(), asked);
+        }
     }
 
     #[test]

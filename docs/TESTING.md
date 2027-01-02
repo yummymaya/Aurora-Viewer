@@ -5076,7 +5076,8 @@ scripts theirs (Touch menu the Luau mark), and that the statuses of objects and
 scripts stand in one column. Check that the errors can be selected and copied,
 that Copy and Copy report put plain text on the clipboard, that a row's name or
 its open button opens the script with its error listed (a click on it goes to
-the line), that the split button reads Recompile failed and runs the two
+the line) and Run after successful compile ticked (the region stopped it for the
+error; it ran before), that the split button reads Recompile failed and runs the two
 failures again once all is done, and that choosing LSL Legacy in its menu turns
 it into Recompile (Legacy), which lists every object again and runs every script
 for LSL2 (Touch menu skipped again; the Lua targets are not listed in the demo's

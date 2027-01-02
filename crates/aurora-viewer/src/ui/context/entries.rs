@@ -549,18 +549,18 @@ fn script_entries(ui: &mut Builder, o: &super::ObjectFacts, id: Uuid) {
         ui.item_if(icon, label, o.scripts, CtxAction::Scripts { id, action });
     }
     // Tools.SelectedScriptAction "compile …" (menu_viewer.xml, Build ›
-    // Scripts): the four targets, enabled as EditableSelectedMono,
-    // EditableSelected and EditableSelectedLua
+    // Scripts): the four targets, by the script editor's names, enabled as
+    // EditableSelectedMono, EditableSelected and EditableSelectedLua
     ui.submenu(
         "file-code-filled",
         aurora_i18n::tr!("ui-context-recompile-scripts"),
         o.scripts,
         |ui| {
             for (label, target, enabled) in [
-                (aurora_i18n::tr!("ui-context-recompile-mono"), CompileTarget::Mono, o.mono),
-                (aurora_i18n::tr!("ui-context-recompile-lsl2"), CompileTarget::Lsl2, o.scripts),
-                (aurora_i18n::tr!("ui-context-recompile-lsl-luau"), CompileTarget::LslLuau, o.lua),
-                (aurora_i18n::tr!("ui-context-recompile-lua"), CompileTarget::Luau, o.lua),
+                (aurora_i18n::tr!("script-target-mono"), CompileTarget::Mono, o.mono),
+                (aurora_i18n::tr!("script-target-lsl2"), CompileTarget::Lsl2, o.scripts),
+                (aurora_i18n::tr!("script-target-lsl-luau"), CompileTarget::LslLuau, o.lua),
+                (aurora_i18n::tr!("script-target-luau"), CompileTarget::Luau, o.lua),
             ] {
                 let action = QueueKind::Compile(target);
                 ui.item_if("file-code-filled", label, enabled, CtxAction::Scripts { id, action });
@@ -2237,9 +2237,9 @@ mod tests {
         assert!(reset.enabled);
         assert!(matches!(reset.kind, Kind::Action(CtxAction::Scripts { id, action: QueueKind::Reset }) if id == ID));
         // Mono only with UpdateScriptTask, as on a rezzed object
-        assert!(!row(menu(&f), "ui-context-recompile-mono").enabled);
+        assert!(!row(menu(&f), "script-target-mono").enabled);
         f.object.mono = true;
-        let mono = row(menu(&f), "ui-context-recompile-mono");
+        let mono = row(menu(&f), "script-target-mono");
         assert!(mono.enabled);
         assert!(matches!(
             mono.kind,
@@ -2271,20 +2271,16 @@ mod tests {
         // UpdateScriptTask (EditableSelectedMono), the Lua targets on a
         // region that runs SLua (EditableSelectedLua)
         let recompile = |f: &Facts, key| row(menu(f), key);
-        assert!(recompile(&f, "ui-context-recompile-lsl2").enabled);
-        for key in [
-            "ui-context-recompile-mono",
-            "ui-context-recompile-lsl-luau",
-            "ui-context-recompile-lua",
-        ] {
+        assert!(recompile(&f, "script-target-lsl2").enabled);
+        for key in ["script-target-mono", "script-target-lsl-luau", "script-target-luau"] {
             assert!(!recompile(&f, key).enabled, "{key}");
         }
         (f.object.mono, f.object.lua) = (true, true);
         for (key, target) in [
-            ("ui-context-recompile-mono", CompileTarget::Mono),
-            ("ui-context-recompile-lsl2", CompileTarget::Lsl2),
-            ("ui-context-recompile-lsl-luau", CompileTarget::LslLuau),
-            ("ui-context-recompile-lua", CompileTarget::Luau),
+            ("script-target-mono", CompileTarget::Mono),
+            ("script-target-lsl2", CompileTarget::Lsl2),
+            ("script-target-lsl-luau", CompileTarget::LslLuau),
+            ("script-target-luau", CompileTarget::Luau),
         ] {
             let r = recompile(&f, key);
             assert!(r.enabled, "{key}");

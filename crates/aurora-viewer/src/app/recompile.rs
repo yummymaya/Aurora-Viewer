@@ -24,6 +24,7 @@
 use super::*;
 use crate::build::recompile::{Candidate, Need, Outcome, Recompile, Redo, Revision};
 use crate::ui::script_queue::QueueEvent;
+use crate::ui::scripts::Report;
 use aurora_net::build::BuildCmd;
 use aurora_net::scripts::{ScriptSaved, ScriptTarget};
 use uuid::Uuid;
@@ -248,7 +249,8 @@ impl App {
                             self.script_editors.running_intent(target),
                             self.build.script_running_asked(target.object, target.item),
                         );
-                        if let Some(on) = asked.or_else(|| self.build.script_running_wanted(target.object, target.item)) {
+                        let told = self.build.script_running_wanted(target.object, target.item);
+                        if let Some(on) = self.recompile_mut(slot).and_then(|r| r.running_to_save(request, asked, told)) {
                             options.running = on;
                         }
                         log::info!(
@@ -292,6 +294,7 @@ impl App {
     pub(super) fn recompile_saved(&mut self, request: Uuid, target: ScriptTarget, result: &Result<ScriptSaved, String>) -> bool {
         let mut finished = None;
         let mut compile = None;
+        let mut sent = None;
         let revision = self.script_info(target).map(|i| self.script_revision(target, &i));
         for r in self
             .object_menu
@@ -306,8 +309,10 @@ impl App {
                 .as_ref()
                 .is_ok_and(|saved| revision.is_some_and(|now| r.superseded(request, now, saved.asset)));
             let target_of_save = r.compiles_for(request).filter(|_| !newer);
+            let sent_with = r.sent(request);
             if r.saved(request, result) {
                 compile = target_of_save;
+                sent = sent_with;
                 finished = Some(r.object_finished(target.object));
                 break;
             }
@@ -326,6 +331,22 @@ impl App {
         if let Ok(saved) = result {
             if let Some(compile) = compile {
                 self.script_editors.recompiled(target, compile);
+                // an editor open on it: the region stops a script that fails
+                // to compile, so the editor is told the state it had
+                if let Some(sent) = sent {
+                    if saved.compiled {
+                        self.script_editors.recompile_succeeded(target, sent.running);
+                    } else {
+                        self.script_editors.report_errors(
+                            target,
+                            Report {
+                                errors: saved.errors.iter().map(|e| e.replace('\n', "")).collect(),
+                                uploaded: sent.uploaded,
+                                running: sent.running,
+                            },
+                        );
+                    }
+                }
             }
             if target.object.is_nil() {
                 self.script_asset_saved(target, saved);
@@ -364,6 +385,21 @@ impl App {
             self.flush_build();
         }
         true
+    }
+
+    /// A Run or Stop sent from here, for the scripts of the recompiles.
+    pub(super) fn recompile_run_asked(&mut self, target: ScriptTarget, on: bool) {
+        for r in self.object_menu.queues.iter_mut().filter_map(|w| w.recompile.as_mut()) {
+            r.run_asked(target, on);
+        }
+    }
+
+    /// Whether a script of the recompiles is to run once it compiles, as
+    /// its editor's save left it.
+    pub(super) fn recompile_resume(&mut self, target: ScriptTarget, on: bool) {
+        for r in self.object_menu.queues.iter_mut().filter_map(|w| w.recompile.as_mut()) {
+            r.resume(target, on);
+        }
     }
 
     /// The saves let go by closed windows whose answer never came are given
@@ -687,12 +723,16 @@ impl App {
 
     fn recompile_open_now(&mut self, slot: usize, row: u64, target: ScriptTarget) {
         let report = self.recompile_ref(slot).and_then(|r| r.row(row)).and_then(|r| match &r.outcome {
-            Some(Outcome::Failed { errors, .. }) => Some((errors.clone(), r.uploaded.clone())),
+            Some(Outcome::Failed { errors, .. }) => Some(Report {
+                errors: errors.clone(),
+                uploaded: r.uploaded.clone(),
+                running: r.resumes(),
+            }),
             _ => None,
         });
         self.open_script(target);
-        if let Some((errors, uploaded)) = report {
-            self.script_editors.report_errors(target, errors, uploaded);
+        if let Some(report) = report {
+            self.script_editors.report_errors(target, report);
         }
     }
 }

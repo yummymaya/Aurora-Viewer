@@ -10582,13 +10582,12 @@ impl App {
                 ..
             }) = &c
             {
-                self.script_editors.request_running(
-                    aurora_net::scripts::ScriptTarget {
-                        object: *object_id,
-                        item: *item_id,
-                    },
-                    *running,
-                );
+                let target = aurora_net::scripts::ScriptTarget {
+                    object: *object_id,
+                    item: *item_id,
+                };
+                self.script_editors.request_running(target, *running);
+                self.recompile_run_asked(target, *running);
             }
             // A material saved from the PBR panel: its item's rights narrowed
             // by the creation defaults for materials (LLFloaterPerms "Materials",
