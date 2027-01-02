@@ -12,7 +12,7 @@
 use super::*;
 use crate::ui::inventory::InvAction;
 use crate::ui::viewfinder::DockTool;
-use crate::ui::widgets::PhotoWindows;
+use crate::ui::widgets::{PhotoOwner, PhotoWindows};
 use uuid::Uuid;
 
 /// The inventory's main window.
@@ -199,6 +199,21 @@ impl App {
         ui::widgets::toggle_floater(&self.egui_ctx, WINDOW, open);
     }
 
+    /// The inventory asked for from the chat, the photo mode being open:
+    /// shown and in front, where it is (`photo_inventory_toggle`).
+    pub(super) fn photo_inventory_show(&mut self) {
+        let facts = self.photo_inventory_facts();
+        if matches!(facts.button(), DockTool::Absent | DockTool::Blocked) {
+            return;
+        }
+        let open = if facts.main_outside() {
+            &mut self.panels.inventory
+        } else {
+            &mut self.snapshots.inventory_over.over
+        };
+        ui::widgets::show_floater(&self.egui_ctx, WINDOW, open);
+    }
+
     /// What `InvAction::Preview` of `id` opens (`PreviewKind`).
     fn preview_kind(&self, id: Uuid) -> Option<PreviewKind> {
         let inventory = &self.world.inventory;
@@ -272,7 +287,7 @@ impl App {
         self.poll_preview_animations();
         let inventory = self.settings.inventory.clone();
         let imports = self.settings.imports.clone();
-        ui::widgets::set_photo_windows(ctx, how);
+        ui::widgets::set_photo_windows(ctx, PhotoOwner::Inventory, how);
         if facts.main_outside() {
             let mut open = true;
             self.inventory_windows(ctx, p, &mut open, landmark);
@@ -292,7 +307,7 @@ impl App {
             }
             self.snapshots.inventory_over.take_main(kept, &mut self.panels.inventory);
         }
-        ui::widgets::set_photo_windows(ctx, PhotoWindows::Ordinary);
+        ui::widgets::set_photo_windows(ctx, PhotoOwner::Inventory, PhotoWindows::Ordinary);
         self.inventory_settings_follow(ctx, &inventory, &imports);
     }
 

@@ -270,6 +270,7 @@ mod contents_copy;
 mod context_menu;
 mod controls;
 mod conversation_log;
+mod conversations;
 mod crash_state;
 mod cursor_hold;
 mod derender;
@@ -357,6 +358,7 @@ mod outside;
 mod own_motion;
 mod painting;
 mod pay;
+mod photo_chat;
 mod photo_inventory;
 mod photo_isolate;
 mod photo_reel;
@@ -5383,8 +5385,8 @@ impl App {
             self.inventory_preview(item, asset, result);
             return;
         }
-        if let NetEvent::GestureLoaded { item, asset, result } = ev {
-            self.gesture_loaded(item, asset, result);
+        if let NetEvent::GestureLoaded { item, asset, raw, result } = ev {
+            self.gesture_downloaded(item, asset, raw, result);
             return;
         }
         if let NetEvent::WearableSaved { request, result } = ev {
@@ -7137,11 +7139,14 @@ impl App {
             Action::FocusSelection => self.look_at_selection(false),
             Action::ZoomSelection => self.look_at_selection(true),
             Action::LookAtLastChatter => self.look_at_last_chatter(),
+            Action::Chat if self.photo_full_frame() => self.photo_chat_type(),
             Action::Chat => self.start_chat(),
             Action::ToggleMic => self.toggle_mic(),
             // the shortcuts of the windows, like their toolbar buttons: a
             // minimized window expands (LLFloaterReg::toggleInstance)
+            Action::NearbyChat if self.photo_full_frame() => self.photo_nearby_chat(),
             Action::NearbyChat => self.chat_ui.toggle_nearby_chat(&self.egui_ctx, &mut self.panels.chat),
+            Action::Conversations if self.photo_full_frame() => self.photo_chat_toggle(),
             Action::Conversations => ui::widgets::toggle_floater(&self.egui_ctx, "conversations", &mut self.panels.chat),
             Action::Contacts => self.reveal_contacts(),
             Action::People => {
@@ -8062,6 +8067,257 @@ impl App {
         }
     }
 
+    /// What shows in the middle of the view while nothing keeps it clear
+    /// (`allowed`): a message to the whole region, then what residents offer,
+    /// one after the other. Returns their answers.
+    fn middle_prompts(
+        &mut self,
+        ctx: &egui::Context,
+        p: &crate::theme::Palette,
+        allowed: bool,
+    ) -> Vec<(u64, crate::world::notifications::Response)> {
+        let prompt_allowed = allowed && self.world.notifications.started;
+        // #1404: a message to the whole region in the middle of the
+        // view, first: what residents offer waits behind it
+        // (AURORA_DEMO_REGION_MESSAGE: on for the run)
+        let region_on = self.settings.region_message_prompt || (self.demo && crate::demo::region_message::enabled());
+        let mut region_action = None;
+        let region_shown = self
+            .region_message_prompt
+            .next(&mut self.world.notifications, region_on, prompt_allowed);
+        if let Some((id, from)) = region_shown {
+            let name = Some(self.world.social.display_name_of(&from))
+                .filter(|n| n != "…")
+                .or_else(|| self.world.avatar_name(&from));
+            if name.is_none() {
+                self.world.social.want_name(from);
+            }
+            let env = ui::region_message_prompt::PromptEnv {
+                name,
+                motion: !self.settings.reduce_motion,
+            };
+            region_action = self
+                .region_message_prompt
+                .show(ctx, p, &self.skin.icons, &self.world.notifications, id, &env);
+        }
+        // #465: a teleport offer, an offer of friendship, then a
+        // resident's gift there too, one after the other
+        let middle = prompt_allowed && region_shown.is_none();
+        self.begin_moments(ctx.input(|i| i.time));
+        self.show_preview_pictures();
+        let mut answers = self.show_teleport_moment(ctx, p, middle);
+        answers.extend(self.show_friend_moment(ctx, p, middle));
+        answers.extend(self.show_gift_moment(ctx, p, middle));
+        match region_action {
+            Some(ui::region_message_prompt::PromptAction::Answer(id, r)) => answers.push((id, r)),
+            Some(ui::region_message_prompt::PromptAction::Profile(id)) => self.profile_ui.open(&mut self.world, id),
+            None => {}
+        }
+        answers
+    }
+
+    /// The toasts or the notification center, their answers and the
+    /// history: in the world, and over the photo mode, where only the
+    /// scripted objects' windows show (`notifications::scripts_in_view`).
+    fn notifications_ui(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+        // nothing over the view in mouselook or the photo's full frame,
+        // but the scripted objects' windows in mouselook (#4363) and over
+        // the viewfinder with its interface in sight; in do not disturb
+        // only the script menus come out, in both styles (#491)
+        let aurora = self.notifications_aurora();
+        let dnd = self.world.status.dnd;
+        let full_frame = self.photo_full_frame();
+        let toasts_hidden = self.camera.mouselook() || full_frame;
+        let viewfinder_dialogs =
+            self.viewfinder_on() && self.settings.snapshot.viewfinder.display != crate::snapshot::viewfinder::Display::Hidden;
+        let scripts_in_view = ui::notifications::scripts_in_view(self.camera.mouselook(), full_frame, viewfinder_dialogs);
+        // (clear of the viewfinder's histogram, dock and panels)
+        let room = (full_frame && self.viewfinder_on()).then(|| self.snapshots.vf.notices_room(ctx));
+        self.world.notifications.aurora = aurora;
+        // over the photo mode they wait untouched, for its end
+        let middle_answers = if full_frame {
+            Vec::new()
+        } else {
+            self.middle_prompts(ctx, p, !toasts_hidden && !dnd)
+        };
+        let restart = self.restart_bell_info(p);
+        // AURORA_DEMO_PRESENCE: a place for this run only
+        let presence_at = crate::demo::presence::position()
+            .filter(|_| self.demo)
+            .unwrap_or(self.settings.presence_position);
+        let classic_bars = self.bars_look().0;
+        // the center's width dragged by the user; AURORA_DEMO_NOTIF_WIDTH
+        // sets it for this run only, nothing saved
+        let demo_notif_width = self
+            .demo
+            .then(|| std::env::var("AURORA_DEMO_NOTIF_WIDTH").ok()?.trim().parse::<f32>().ok())
+            .flatten()
+            .filter(|w| w.is_finite());
+        self.notif_ui.width = demo_notif_width.unwrap_or(self.settings.notification_width);
+        let mut toast_env = ui::notifications::ToastEnv {
+            pics: &self.avatar_pics,
+            images: &self.ui_images,
+            emoji: &mut self.emoji,
+            hidden: toasts_hidden,
+            scripts_in_view,
+            held: full_frame,
+            room,
+            message_seconds: f64::from(self.settings.im_toast_seconds),
+            tip_seconds: f64::from(self.settings.tip_toast_seconds),
+            restart,
+            presence_at,
+            classic_bars,
+            toast_gap: crate::settings::toast_gap(self.settings.toast_gap),
+        };
+        // a conversation shown again at this very frame, as the photo
+        // mode ends, is read: its message starts no card
+        self.world.acknowledge_read_messages();
+        // the cards read the world for their links' names (#898): the
+        // lists leave it while they are drawn, then come back
+        let mut list = std::mem::take(&mut self.world.notifications);
+        let mut hist = std::mem::take(&mut self.world.notification_history);
+        let (mut answers, asks) = if aurora {
+            ui::notification_center::show(
+                ctx,
+                p,
+                &self.skin.icons,
+                &self.world,
+                &mut list,
+                &mut hist,
+                &mut self.notif_ui,
+                &mut toast_env,
+                dnd,
+            )
+        } else {
+            ui::notifications::show(
+                ctx,
+                p,
+                &self.skin.icons,
+                &self.world,
+                &mut list,
+                &mut hist,
+                &mut self.notif_ui,
+                &mut toast_env,
+                dnd,
+            )
+        };
+        self.world.notifications = list;
+        self.world.notification_history = hist;
+        // the grip moved the center's width: kept, and saved when released
+        let width_committed = std::mem::take(&mut self.notif_ui.width_committed);
+        if demo_notif_width.is_none() {
+            self.settings.notification_width = self.notif_ui.width;
+            if width_committed {
+                self.settings.save();
+            }
+        }
+        for ask in asks {
+            self.on_notification_ask(ctx, ask);
+        }
+        answers.extend(middle_answers);
+        if self.demo {
+            answers.extend(crate::demo::dialog_press(self.frame_count, &self.world.notifications));
+        }
+        let had_notifications = self.world.notifications.listed().next().is_some();
+        for (id, r) in answers {
+            if self.region_restart_bell_answer(id, &r) {
+                continue;
+            }
+            self.update_notice_answer(id, &r);
+            if matches!(r, crate::world::notifications::Response::Open)
+                && let Some(object) = self.world.notifications.list.iter().find_map(|n| match n.data {
+                    crate::world::notifications::Data::Delivery { object } if n.id == id => Some(object),
+                    _ => None,
+                })
+            {
+                self.show_delivery(id, object);
+                continue;
+            }
+            if matches!(r, crate::world::notifications::Response::Open) && self.open_room_setting(id) {
+                let _ = self.world.respond_notification(id, r);
+                continue;
+            }
+            if matches!(r, crate::world::notifications::Response::Open) {
+                let presence = self
+                    .world
+                    .notifications
+                    .list
+                    .iter()
+                    .any(|n| n.id == id && matches!(n.data, crate::world::notifications::Data::Presence { .. }));
+                if open_notification_to_type(ctx, &mut self.world, &mut self.panels.chat, id).is_some() && presence {
+                    self.world.ui_sounds.push(UiSound::StartIm);
+                }
+                continue;
+            }
+            if matches!(r, crate::world::notifications::Response::OpenExperience(_)) {
+                self.photo_window_waits();
+            }
+            let (cmds, url) = self.world.respond_notification(id, r);
+            for c in cmds {
+                if matches!(c, NetCommand::AcceptLure { .. }) {
+                    self.accept_teleport_offer(id, c);
+                } else {
+                    self.send(c);
+                }
+            }
+            // only web links (llLoadURL / goto URL), opened after the user's click
+            if let Some(u) = url.filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
+                self.open_web_link(u, None);
+            }
+        }
+        // an Omnifilter rule's "Gotopage" (callback_load_url ->
+        // LLWeb::loadURL): web links only, through the same link
+        // checks and browser routing as a click on "Go to page"; over the
+        // photo mode they wait for its end
+        for u in self.world.take_omnifilter_urls(full_frame) {
+            if u.starts_with("https://") || u.starts_with("http://") {
+                self.open_web_link(u, None);
+            }
+        }
+        let listed_now = self.world.notifications.listed().next().is_some();
+        if self.notif_ui.open && ui::notifications::list_emptied(had_notifications, listed_now, self.notif_ui.center.tab) {
+            self.notif_ui.open = false;
+            ctx.request_repaint();
+        }
+        self.world.record_notification_history();
+    }
+
+    /// The teleport invitations and inventory offers of the conversations
+    /// `open` to the eye are read there: no toast for them.
+    fn offers_in_sight(&mut self, open: &[uuid::Uuid]) {
+        if open.is_empty() {
+            return;
+        }
+        let seen: Vec<u64> = self
+            .world
+            .teleport_invites
+            .pending_notifications()
+            .chain(self.world.inventory_offers.pending_notifications())
+            .filter(|(_, from)| open.contains(from))
+            .map(|(n, _)| n)
+            .collect();
+        for n in self.world.notifications.list.iter_mut().filter(|n| seen.contains(&n.id)) {
+            n.read = true;
+        }
+    }
+
+    /// The photo mode's frame: the scripted objects' windows over the
+    /// viewfinder, so that a furniture's llDialog menu changes the pose
+    /// without leaving the shot (`notifications::scripts_in_view`), and what
+    /// a click on their links and names asks.
+    fn notices_over_photo(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+        // (the full list has no bell to close it from here)
+        self.notif_ui.open = false;
+        self.photo_windows_room(ctx);
+        self.notifications_ui(ctx, p);
+        self.snapshots.vf.notices = ui::notifications::drawn(ctx);
+        if let Some((scope, id)) = ui::profile::take_open_request_in(ctx) {
+            self.profile_ui.open_in(&mut self.world, scope, id);
+            self.photo_window_waits();
+        }
+        self.link_question(ctx, p);
+    }
+
     /// Aurora's notification center (Preferences › Aurora › Notifications),
     /// or Firestorm's toasts; AURORA_DEMO_NOTIFS=legacy shows the latter for
     /// the session without saving it.
@@ -8124,7 +8380,7 @@ impl App {
         // (in front in any of the viewer's windows: Conversations may be
         // in one outside)
         let in_front = self.in_front();
-        let drawn = self.windows_drawn();
+        let (chat_open, drawn) = self.chat_drawn();
         let w = &mut self.world;
         // conversations by their IM mode (LLIMMgr::addMessage), never in
         // do not disturb; "in front" = shown in the focused window
@@ -8154,33 +8410,33 @@ impl App {
         // has the focus; none of them while the photo mode hides the windows,
         // where a message to a conversation left open is news
         let minimized = crate::ui::widgets::floater_minimized(&self.egui_ctx, "conversations");
-        let in_sight = crate::ui::chat::conversations_in_sight(&self.egui_ctx, &self.chat_ui, self.panels.chat, drawn);
+        let in_sight = crate::ui::chat::conversations_in_sight(&self.egui_ctx, &self.chat_ui, chat_open, drawn);
         // the Conversations button goes out once the window is shown
         // (FSFloaterIMContainer::setVisible), or with its preference off
         let flash = &mut self.chat_ui.button_flash;
         flash.set_on(self.settings.flash_conversations_button);
         flash.set_still(self.settings.reduce_motion || (self.demo && crate::demo::conv_button::still()));
-        if self.panels.chat {
+        if chat_open {
             flash.shown();
         }
         // nearby chat in the Conversations window, or in its own (#910)
         let nearby_apart = self.chat_ui.nearby_apart();
         let nearby_out_of_sight =
-            crate::ui::chat::nearby_out_of_sight(nearby_apart, self.panels.chat, self.chat_ui.nearby_window_shown(&self.egui_ctx));
+            crate::ui::chat::nearby_out_of_sight(nearby_apart, chat_open, self.chat_ui.nearby_window_shown(&self.egui_ctx));
         if !nearby_out_of_sight {
             self.chat_ui.button_flash.nearby_seen();
         }
         let now = self.egui_ctx.input(|i| i.time);
         for m in std::mem::take(&mut w.im_messages) {
             let front = in_front
-                && drawn
-                && ((self.panels.chat && self.chat_ui.selected == Some(m.session)) || in_sight.contains(&Some(m.session)));
+                && drawn != ui::chat::Drawn::None
+                && ((chat_open && self.chat_ui.selected == Some(m.session)) || in_sight.contains(&Some(m.session)));
             if !dnd && let Some(s) = ui.im_sound(m, front) {
                 w.ui_sounds.push(s);
             }
             // closed: the button flashes; minimized: the window's bar
-            if self.settings.flash_conversations_button && (!self.panels.chat || minimized) && w.message_flashes_conversations(&m) {
-                self.chat_ui.button_flash.message(now, !self.panels.chat);
+            if self.settings.flash_conversations_button && (!chat_open || minimized) && w.message_flashes_conversations(&m) {
+                self.chat_ui.button_flash.message(now, !chat_open);
             }
             w.notify_message(&m, in_sight.contains(&Some(m.session)));
             w.message_attention(&m);
@@ -8367,12 +8623,7 @@ impl App {
                 crate::world::notice_topics::Topic::Media,
             ),
             crate::settings::StreamTitleShow::Toast => {
-                self.world.notifications.push(
-                    crate::world::notifications::Kind::Info,
-                    aurora_i18n::tr!("app-stream-title-toast"),
-                    title.to_owned(),
-                    crate::world::notifications::Data::None,
-                );
+                self.world.play_song(title);
             }
         }
         // FSCommon::send_message_to_script_channel: a whisper, past RLVa
@@ -8802,6 +9053,10 @@ impl App {
             self.tell_music_error();
             return;
         };
+        // the title is the song of "To do" (the demo's scenario plays its
+        // own, `demo::stream_title`)
+        let demo_titles = self.demo && crate::demo::stream_title::scenario().is_some();
+        let as_song = !demo_titles && self.settings.audio.stream_title == crate::settings::StreamTitleShow::Toast;
         // Disable before submitting a station; enable only after the authorized
         // URL replaced (or cleared) the controller's previous URL. Enabling the
         // channel can otherwise reconnect that previous station before filtering.
@@ -8822,6 +9077,12 @@ impl App {
                 log::info!("parcel music: {url}");
                 engine.play_stream(&url);
                 self.stream_url = url;
+                if as_song {
+                    // the last station's song is over, and this one may
+                    // play the same: its title is told again
+                    self.world.notifications.end_song();
+                    self.stream_title_said = None;
+                }
             }
             Some(parcel_music::StreamChange::Stop) => {
                 engine.stop_stream();
@@ -8870,25 +9131,38 @@ impl App {
             Some(&status),
         );
         self.tell_music_error();
+        let silent = parcel_music::song_over(&status);
         // StreamTitleDisplay: metadata follows the actual connection, never the
         // radio toggle. Leave the offline title scenario's metadata in place.
         let title = match status {
             aurora_audio::StreamStatus::Playing { title, .. } if !self.stream_url.is_empty() => title,
             _ => None,
         };
-        if !(self.demo && crate::demo::stream_title::scenario().is_some()) {
+        if !demo_titles {
             let now = if self.stream_url.is_empty() {
                 ""
             } else {
                 title.as_deref().unwrap_or("")
             };
             self.stream_titles.update(now, self.settings.audio.stream_title_history as usize);
-        }
-        if self.stream_url.is_empty() {
-            self.stream_title_said = None;
-        } else if let Some(title) = title.filter(|t| self.stream_title_said.as_ref() != Some(t)) {
-            self.stream_title_said = Some(title.clone());
-            self.tell_stream_title(&title);
+            if self.stream_url.is_empty() {
+                self.stream_title_said = None;
+            } else if let Some(title) = title {
+                if self.stream_title_said.as_ref() != Some(&title) {
+                    self.stream_title_said = Some(title.clone());
+                    self.tell_stream_title(&title);
+                } else if as_song {
+                    self.world.resume_song();
+                }
+            } else if silent {
+                // the station failed, or gives no title: "To do" names no
+                // song until one is heard again
+                self.world.notifications.pause_song();
+            }
+            // the music stopped, or its title shows elsewhere now
+            if !as_song || self.stream_url.is_empty() {
+                self.world.notifications.end_song();
+            }
         }
         self.sync_minimized_mute();
     }
@@ -10151,7 +10425,9 @@ impl App {
         // a new call shows its conversation (started, accepted, answered by text)
         let call = self.world.calls.active.as_ref().map(|c| c.initial_session);
         if call.is_some() && call != self.call_shown {
-            self.chat_ui.open_unasked(&self.egui_ctx, &mut self.panels.chat);
+            let mut open = self.conversations_open();
+            self.chat_ui.open_unasked(&self.egui_ctx, &mut open);
+            self.set_conversations_open(open);
         }
         self.call_shown = call;
         // the microphone a call wants when it connects or ends (toggle mode)
@@ -10402,6 +10678,32 @@ impl App {
             }
             let (eye, target) = crate::demo::beacons::view(&mode);
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+        }
+        // AURORA_DEMO_TRACK_BEACON=1|water: a destination beacon behind a
+        // wall or over the lagoon, which hide its columns but not its pin
+        // and label (#6717)
+        if self.frame_count == 400
+            && let Ok(mode) = std::env::var("AURORA_DEMO_TRACK_BEACON")
+            && let Some((ox, oy)) = self.world.main_origin()
+        {
+            let (wall, spot, eye, focus) = crate::demo::beacons::track_beacon(&mode);
+            self.world.apply(wall);
+            self.world.map.set_track(crate::world::worldmap::Track {
+                x: f64::from(ox) + f64::from(spot.x),
+                y: f64::from(oy) + f64::from(spot.y),
+                z: spot.z,
+                label: String::new(),
+                tooltip: String::new(),
+                pending: false,
+                teleport: false,
+                invalid: false,
+            });
+            self.camera.set_view(eye, focus, &mut self.world.agent, &self.settings.camera);
+            // (the chat window would cover the foot of the beacon; closed by
+            // the demo and not by the user, so the "at startup" setting
+            // keeps its value)
+            self.panels.chat = false;
+            self.startup_windows = ui::StartupWindows::new(&self.panels);
         }
         // AURORA_DEMO_MATERIAL_ARRIVALS: a material nobody uses arrives
         if let Some((id, m)) = crate::demo::material_arrival_due() {
@@ -11530,7 +11832,9 @@ impl App {
     /// Shows a conversation the user asked for with its field ready to type
     /// in (a notification's toast or card, `show_conversation_to_type`).
     fn show_conversation_to_type(&mut self, id: uuid::Uuid) {
-        show_conversation_to_type(&self.egui_ctx, &mut self.world, &mut self.panels.chat, id);
+        let mut open = self.conversations_open();
+        show_conversation_to_type(&self.egui_ctx, &mut self.world, &mut open, id);
+        self.set_conversations_open(open);
     }
 
     /// The Conversations window for a conversation the user asked for (Send
@@ -11539,7 +11843,9 @@ impl App {
     /// front (#704), as LLFloater::openFloater does to the container hosting
     /// the conversation (setMinimized(false), setVisibleAndFrontmost).
     pub(super) fn show_conversations(&mut self) {
-        ui::notifications::open_conversations(&self.egui_ctx, &mut self.panels.chat);
+        let mut open = self.conversations_open();
+        ui::notifications::open_conversations(&self.egui_ctx, &mut open);
+        self.set_conversations_open(open);
     }
 
     /// The Snooze of a group chat (FSFloaterIM::onSnooze, confirmSnooze):
@@ -12303,7 +12609,9 @@ impl App {
                     self.settings.contacts.torn_off = true;
                 } else {
                     ui::contacts::dock_back(&self.egui_ctx, &mut self.settings.contacts);
-                    self.chat_ui.open_asked(&self.egui_ctx, &mut self.panels.chat);
+                    let mut open = self.conversations_open();
+                    self.chat_ui.open_asked(&self.egui_ctx, &mut open);
+                    self.set_conversations_open(open);
                 }
             }
         }
@@ -18061,7 +18369,14 @@ impl App {
         {
             let title = crate::demo::stream_title::title(self.frame_count, scenario);
             self.stream_titles.update(title, self.settings.audio.stream_title_history as usize);
-            if self.frame_count == crate::demo::stream_title::OPEN {
+            if scenario.notice {
+                if title.is_empty() {
+                    self.world.notifications.end_song();
+                } else if self.stream_title_said.as_deref() != Some(title) {
+                    self.stream_title_said = Some(title.to_owned());
+                    self.world.play_song(title);
+                }
+            } else if self.frame_count == crate::demo::stream_title::OPEN {
                 self.settings.audio.stream_title_text_only = scenario.text_only;
                 ui::widgets::open_floater(&self.egui_ctx, ui::stream_title::WINDOW, &mut self.panels.stream_title);
                 if scenario.history {
@@ -20363,6 +20678,7 @@ impl App {
         }
         // menu choices made anywhere in the interface (ui::context::request)
         for act in ui::context::take_requests(&self.egui_ctx) {
+            self.photo_menu_says(&act);
             self.on_ctx_action(act);
         }
         if let Some(act) = a.ctx_action {
@@ -22920,8 +23236,14 @@ impl App {
                     }
                     // the inventory, asked for over the picture (#2349)
                     self.inventory_over_photo(&ctx, &p, &mut a.landmark);
+                    // the chat, asked for over it too (#5461)
+                    self.chat_over_photo(&ctx, &p, &voice_levels, &mut a);
+                    // its "Send system information", and "/sysinfo"
+                    self.sysinfo_window(&ctx, &p, renderer);
                     // the Build tools, while Edit is on
                     self.build_over_photo(&ctx, &p);
+                    // the scripted objects' windows
+                    self.notices_over_photo(&ctx, &p);
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // the restart's countdown above the window it stands on
@@ -23085,7 +23407,26 @@ impl App {
                 // is captured, so the beacon is neither hovered nor clicked.
                 if !bare && self.settings.tracker_beacon {
                     let mouselook = self.camera.mouselook();
-                    let hit = ui::minimap::draw_beacon(&ctx, &p, &self.world, projector, beacon_hovered && !mouselook);
+                    let hit = ui::minimap::draw_beacon(
+                        &ctx,
+                        &p,
+                        &self.world,
+                        projector,
+                        ui::minimap::BeaconView {
+                            eye: self.camera.position,
+                            // (photo isolation on an empty background,
+                            // Avatar Studio's stage and a frame that draws
+                            // the empty lists, `FrameParams::scene_paused`,
+                            // leave the world's water out of the view: it
+                            // hides nothing then)
+                            water_shown: !self.settings.debug.hidden_types.water
+                                && !self.scene.drawing_paused
+                                && !self.world.photo_isolation.empty_background()
+                                && !self.avatar_studio.active,
+                            void_water: self.scene.void_water_height(),
+                        },
+                        beacon_hovered && !mouselook,
+                    );
                     self.beacon_hit = hit.filter(|_| !mouselook);
                 } else {
                     self.beacon_hit = None;
@@ -24192,7 +24533,6 @@ impl App {
                     );
                 }
                 self.build_windows(&ctx, &p, &mut contents_actions);
-                let icons = &self.skin.icons;
                 ui::debug_overlay::draw(
                     &ctx,
                     &self.world,
@@ -24424,492 +24764,7 @@ impl App {
                     }
                 };
                 let mut mini = Vec::new();
-                open_conversations_for_focus(&ctx, &self.world, &self.chat_ui, &mut self.panels.chat);
-                let mut open = self.panels.chat;
-                let mut contact_actions = Vec::new();
-                self.chat_ui.set_style(self.settings.chat_style);
-                self.chat_ui.voice_on = self.settings.audio.voice_enabled;
-                self.chat_ui.conversation_voice_indicator = self.settings.audio.conversation_voice_indicator;
-                self.chat_ui.mic = (!self.settings.audio.mic_hold).then_some(self.mic_on);
-                if self.world.calls.active.is_some() {
-                    self.chat_ui.volumes.clone_from(&self.world.calls.volumes);
-                    self.chat_ui.output_devices.clone_from(&self.options_ui.output_devices);
-                    self.chat_ui.output_device.clone_from(&self.settings.audio.output_device);
-                }
-                self.chat_ui.timestamps_nearby = self.settings.chat_timestamps_nearby;
-                self.chat_ui.timestamps_im = self.settings.chat_timestamps_im;
-                // AURORA_DEMO_OBJECT_CHAT=…:on or AURORA_DEMO_KEYWORDS=quiet:
-                // for the run, nothing saved
-                self.chat_ui.compact_automated = self.settings.compact_automated_chat
-                    || (self.demo && (crate::demo::object_chat::on() || crate::demo::keywords::quiet()));
-                self.chat_ui.compact_im_notices =
-                    self.settings.compact_im_system_lines || (self.demo && crate::demo::object_chat::scene().is_some_and(|s| s.im_lines));
-                // AURORA_DEMO_EMOTES=…:on: for the run, nothing saved
-                self.chat_ui.group_emotes = self.settings.group_emotes || (self.demo && crate::demo::emotes_grouped());
-                // AURORA_CHAT_USERNAMES=0|1: for the run, nothing saved
-                self.chat_ui.hide_usernames = crate::ui::chat::hides_usernames(self.settings.chat_show_usernames);
-                self.chat_ui.show_channel = self.settings.show_chat_channel || self.chat_ui.demo_channel;
-                // the Legacy chat style keeps its own switch; both are off by
-                // default, and the arrow beside the emoji buttons turns the
-                // one of the style in use. The demo switch shows the row
-                // whatever they say: its arrow hides it for the run, nothing
-                // saved
-                let demo_row = self.demo && crate::demo::recent_emojis_on();
-                if self.chat_ui.recent_emojis.take_toggle() {
-                    if demo_row {
-                        self.chat_ui.recent_emojis.demo_hidden ^= true;
-                    } else {
-                        let switch = self.settings.recent_emojis_switch();
-                        *switch = !*switch;
-                        self.settings.save();
-                    }
-                }
-                self.chat_ui.recent_emojis.enabled = if demo_row {
-                    !self.chat_ui.recent_emojis.demo_hidden
-                } else {
-                    *self.settings.recent_emojis_switch()
-                };
-                self.chat_ui.recent_emojis.above = self.settings.chat_style != crate::settings::ChatStyle::Legacy;
-                // AURORA_DEMO_EMOJI_TOGGLE chooses for the run, nothing saved
-                self.chat_ui.recent_emojis.control = self.recent_emojis_control();
-                self.chat_ui.send_typing = self.settings.send_typing_state;
-                self.chat_ui.typing_chevron = self.settings.typing_chevron;
-                // the Legacy Viewer's conversation options, read by the tabs
-                // and the lines drawn after this (AURORA_DEMO_CONV_OPTIONS=…:on
-                // turns them all on for the run, nothing saved)
-                let mut conversation_options = self.settings.conversation_options;
-                if self.demo {
-                    crate::demo::conv_options::force(&mut conversation_options);
-                }
-                ui::chat::conversation_options::publish(conversation_options);
-                // PlainTextChatHistory, for the Lines style's lines
-                // (AURORA_CHAT_PLAIN_TEXT=0|1: for the run, nothing saved)
-                self.chat_ui.plain_text = ui::chat::conversation_options::plain_text_override().unwrap_or(conversation_options.plain_text);
-                // FSOpenIMContainerOnOfflineMessage
-                if std::mem::take(&mut self.world.social.offline_ims) && conversation_options.open_on_offline {
-                    self.chat_ui.open_unasked(&ctx, &mut open);
-                }
-                self.chat_ui.flash_unread = self.settings.flash_unread_conversations;
-                self.chat_ui.unread_mark = self
-                    .demo
-                    .then(ui::chat::sidebar::demo_unread_mark)
-                    .flatten()
-                    .unwrap_or(self.settings.conversation_unread_mark);
-                self.chat_ui.follow_column_setting(self.settings.chat_column_collapsed);
-                self.chat_ui.own_windows = self.conversations_own_windows();
-                // AURORA_DEMO_CONV_POPOUT: at frame 640, the friend's IM and
-                // the group popped out, or the group opened with the option
-                // on, their windows at the left of the Conversations window
-                if self.demo
-                    && self.frame_count == 640
-                    && let Some(mode) = crate::demo::popout_scenario()
-                {
-                    let size = egui::vec2(394.0, 332.0);
-                    let group = Some(crate::demo::DEMO_GROUP1);
-                    match mode {
-                        crate::demo::Popout::Hand => {
-                            self.chat_ui
-                                .demo_pop_out(&ctx, Some(crate::demo::DEMO_FRIEND), egui::pos2(40.0, 60.0), size);
-                            self.chat_ui.demo_pop_out(&ctx, group, egui::pos2(40.0, 420.0), size);
-                        }
-                        crate::demo::Popout::Option => {
-                            self.world.social.focus_im = group;
-                            ui::chat::demo_place_window(&ctx, group, egui::pos2(40.0, 60.0), size);
-                        }
-                        crate::demo::Popout::Nearby | crate::demo::Popout::NearbyOut | crate::demo::Popout::NearbyClosed => {
-                            self.world.social.ims.clear();
-                            self.world.social.focus_im = None;
-                            self.chat_ui.selected = None;
-                            self.chat_ui.contacts = false;
-                            if mode == crate::demo::Popout::NearbyClosed {
-                                // nothing is left for Conversations to show
-                                // (as AURORA_DEMO_CONTACTS=hidden does)
-                                self.settings.show_contacts_tab = false;
-                            }
-                            if mode != crate::demo::Popout::Nearby {
-                                self.chat_ui.demo_pop_out(&ctx, None, egui::pos2(40.0, 60.0), size);
-                            }
-                        }
-                    }
-                }
-                if self.demo
-                    && matches!(self.frame_count, 760 | 900)
-                    && crate::demo::popout_scenario() == Some(crate::demo::Popout::NearbyClosed)
-                {
-                    if self.frame_count == 760 {
-                        self.chat_ui.demo_close_nearby(&ctx);
-                    } else {
-                        ui::widgets::toggle_floater(&ctx, "conversations", &mut open);
-                    }
-                }
-                // the cards under links, their videos played by the media
-                // plugins' browser
-                self.chat_ui.previews.settings.clone_from(&self.settings.link_previews);
-                self.chat_ui.previews.demo = self.demo && crate::demo::previews_offline();
-                // the GIF picker of the fields (#932): made here in the demo's
-                // GIF scenarios, the real settings and keys otherwise
-                self.chat_ui.gifs.settings.clone_from(&self.settings.gifs);
-                self.chat_ui.gifs.demo = self.demo && crate::demo::gifs_scenario().is_some_and(crate::demo::Gifs::made_here);
-                self.chat_ui.previews.web = self.chat_ui.previews.playing().then(|| ui::chat::previews::WebEnv {
-                    paths: self.media.plugins(&self.settings.media).cloned(),
-                    browser: crate::media::browser_settings(
-                        &crate::settings::cache_dir(),
-                        aurora_i18n::grid_language(),
-                        &self.settings.media,
-                    ),
-                });
-                // who hears the nearby chat, and who of them types (the
-                // radar's avatars in chat range, `World::is_typing_nearby`;
-                // never one whose chat is blocked, #1395)
-                let chat_ranges = crate::world::radar::chat_ranges();
-                self.chat_ui.nearby_count = ui::chat::earshot_count(
-                    self.radar.entries().filter(|e| !e.left_behind).map(|e| e.range),
-                    self.chat_ui.earshot_range(chat_ranges),
-                );
-                self.chat_ui.nearby_typing.clear();
-                let say = chat_ranges.say;
-                for e in self.radar.entries() {
-                    if !e.left_behind && e.range.is_some_and(|d| d <= say) && e.typing && !self.world.nearby_typing_hidden(&e.id) {
-                        self.chat_ui.nearby_typing.push(e.id);
-                    }
-                }
-                // AURORA_DEMO_CONV=aurora / bubbles: someone types in the
-                // conversation shown (the friend's tab says so in the window
-                // of tabs)
-                match crate::demo::bubbles_scenario() {
-                    Some(crate::demo::Bubbles::Local) if crate::demo::aurora_scenario().is_some() => {
-                        self.chat_ui.nearby_count = self.chat_ui.nearby_count.max(3);
-                        self.chat_ui.nearby_typing = vec![crate::demo::DEMO_NOVA];
-                    }
-                    Some(crate::demo::Bubbles::Friend | crate::demo::Bubbles::Legacy) => {
-                        self.world.social.set_typing(crate::demo::DEMO_FRIEND, true)
-                    }
-                    _ => {}
-                }
-                // AURORA_DEMO_FLASH: Tess writes now and then
-                if self.demo
-                    && let Some(ev) = crate::demo::flash_message(self.world.agent_id, self.radar_clock.elapsed().as_secs_f64())
-                {
-                    self.world.apply(ev);
-                }
-                // AURORA_DEMO_CHAT_LINES=stagger: the nearby chat lines said
-                // one at a time
-                if self.demo
-                    && self.in_world()
-                    && let Some(ev) = crate::demo::chat_lines_due()
-                {
-                    self.world.apply(ev);
-                }
-                // AURORA_DEMO_SNOOZE: Tess writes in the group chat, which
-                // `auto` snoozes by itself
-                if self.demo && self.in_world() {
-                    if let Some(ev) = crate::demo::snooze_message(self.world.agent_id) {
-                        self.world.apply(ev);
-                    }
-                    if crate::demo::snooze_now() {
-                        Self::ask_or_snooze(
-                            &self.settings,
-                            self.demo,
-                            &mut self.world,
-                            &mut self.chat_ui,
-                            crate::demo::DEMO_GROUP1,
-                        );
-                    }
-                }
-                // AURORA_DEMO_GROUP_ERROR: the server fails on our group line
-                if self.demo && self.in_world() {
-                    crate::demo::group_error::frame(&mut self.world);
-                }
-                // AURORA_DEMO_CONV_SCROLL=new: the friend writes while we read
-                // higher up
-                if self.demo {
-                    crate::demo::conv_scroll_new(&mut self.world, self.chat_ui.demo_scrolled);
-                }
-                // AURORA_DEMO_CONV=aurora: the group's call rings without us
-                if let Some(scene) = crate::demo::aurora_scenario() {
-                    // call-away: the call opened its conversation; once it
-                    // is connected the nearby chat comes back
-                    static AWAY: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-                    if scene.away
-                        && self
-                            .world
-                            .calls
-                            .active
-                            .as_ref()
-                            .is_some_and(|c| c.state == crate::world::calls::CallState::Connected)
-                        && !AWAY.swap(true, std::sync::atomic::Ordering::Relaxed)
-                    {
-                        self.chat_ui.selected = None;
-                    }
-                    if scene.call == Some(crate::demo::AuroraCall::Ongoing)
-                        && self.world.calls.invite_for(&crate::demo::DEMO_GROUP1).is_some()
-                    {
-                        self.world
-                            .answer_call_invite(crate::demo::DEMO_GROUP1, crate::world::calls::InviteAnswer::Decline);
-                    }
-                }
-                // Conversations › Contacts in Aurora's look of People: its
-                // friends tab
-                let people_aurora = !self.settings.classic_people && !(self.demo && crate::demo::people::legacy());
-                let friends_before = self.settings.friends_list.clone();
-                // its Groups pill is the Legacy look's Groups tab, kept in
-                // the settings
-                if people_aurora {
-                    self.contacts_people_ui.pane_groups = self.settings.contacts.tab == 1;
-                }
-                let pane_groups_before = self.contacts_people_ui.pane_groups;
-                let second_life = self.second_life();
-                let contacts_radar = ui::people::RadarData {
-                    radar: &self.radar,
-                    settings: &mut self.settings.radar,
-                    voice: &voice_levels,
-                    draw_distance: self.settings.draw_distance,
-                    second_life,
-                    now: self.radar_clock.elapsed().as_secs_f64(),
-                    pics: &self.avatar_pics,
-                };
-                let friends = people_aurora.then_some(ui::people::FriendsPane {
-                    st: &mut self.contacts_people_ui,
-                    data: &contacts_radar,
-                    settings: &mut self.settings.friends_list,
-                    images: &self.ui_images,
-                });
-                let mut contacts_people = Vec::new();
-                let mut snoozes = Vec::new();
-                let conversation_actions = ui::chat::show(
-                    &ctx,
-                    &p,
-                    icons,
-                    &mut self.emoji,
-                    &self.avatar_pics,
-                    &self.ui_images,
-                    &mut self.world,
-                    &self.gesture_state.manager,
-                    &mut self.chat_ui,
-                    &mut self.contacts_ui,
-                    &mut self.settings.contacts,
-                    self.settings.show_contacts_tab,
-                    friends,
-                    &mut open,
-                );
-                // the torn-off Contacts window, in the look of the tab it
-                // left (#961): the friends pane where Conversations shows it
-                // (Aurora's People in the workspace), the contact list
-                // otherwise
-                if self.settings.contacts.torn_off {
-                    let mut contacts_open = self.panels.contacts;
-                    let pics = ui::contacts::Pics {
-                        avatars: &self.avatar_pics,
-                        images: &self.ui_images,
-                    };
-                    let workspace = self.chat_ui.demo_style.unwrap_or(self.chat_ui.style).workspace();
-                    let friends = (people_aurora && workspace).then_some(ui::people::FriendsPane {
-                        st: &mut self.contacts_people_ui,
-                        data: &contacts_radar,
-                        settings: &mut self.settings.friends_list,
-                        images: &self.ui_images,
-                    });
-                    let (contacts, people) = ui::contacts::window(
-                        &ctx,
-                        &p,
-                        &mut self.world,
-                        &mut self.contacts_ui,
-                        &mut self.settings.contacts,
-                        &pics,
-                        friends,
-                        &mut contacts_open,
-                    );
-                    contact_actions.extend(contacts);
-                    contacts_people.extend(people);
-                    self.panels.contacts = contacts_open;
-                }
-                for c in conversation_actions {
-                    match c {
-                        ui::chat::ConvAction::ColumnCollapsed(collapsed) => {
-                            // (demo mode: this session only, never the file)
-                            if self
-                                .chat_ui
-                                .column_collapsed_by_button(&mut self.settings.chat_column_collapsed, collapsed, self.demo)
-                            {
-                                self.settings.save();
-                            }
-                        }
-                        ui::chat::ConvAction::Local(out) => a.chat = Some(out),
-                        ui::chat::ConvAction::Im { to, text } => a.ims.push((to, text)),
-                        ui::chat::ConvAction::SendSysinfo(to) => a.sysinfo.push(to),
-                        ui::chat::ConvAction::OfferTeleport(id) => a.offer_tp.push(id),
-                        ui::chat::ConvAction::ToggleBlock(id) => a.ctx_action = Some(ui::context::CtxAction::ToggleBlock(id)),
-                        ui::chat::ConvAction::Close(id) => self.chat_ui.close_im(&mut self.world, id),
-                        ui::chat::ConvAction::CloseAll => {
-                            self.chat_ui.request_close_all(&mut self.world, self.settings.confirm_close_all_ims)
-                        }
-                        ui::chat::ConvAction::Call(id) => a.ctx_action = Some(ui::context::CtxAction::Call(id)),
-                        ui::chat::ConvAction::HangUp => self.world.end_call(),
-                        ui::chat::ConvAction::ToggleMic => {
-                            // toggle_mic, written out: the skin's icons stay borrowed
-                            if self.speak_denied().is_none() {
-                                self.mic_on = !self.mic_on;
-                            }
-                        }
-                        ui::chat::ConvAction::AnswerCall { session, answer } => self.world.answer_call_invite(session, answer),
-                        ui::chat::ConvAction::PickPeople(conversation) => self.call_invite_ui.pick_for(conversation),
-                        ui::chat::ConvAction::AddPeople(conversation, ids) => self.call_invite_ui.add(&mut self.world, conversation, ids),
-                        ui::chat::ConvAction::SetVolume(id, v) => {
-                            self.world.calls.set_volume(id, v);
-                            // saved once the slider rests
-                            self.volumes_save_at = Some(Instant::now() + std::time::Duration::from_millis(500));
-                        }
-                        ui::chat::ConvAction::Snooze(id) => snoozes.push(id),
-                        ui::chat::ConvAction::BlockGroupChat(id) => {
-                            self.world.conversation_closed(&id);
-                            self.world.set_group_chat_blocked(id, true);
-                            self.chat_ui.forget(id);
-                            self.chat_ui.selected = None;
-                        }
-                        ui::chat::ConvAction::OpenPeople(tab) => {
-                            ui::widgets::open_floater(&self.egui_ctx, ui::people::WINDOW, &mut self.panels.people);
-                            self.panels.people_tab = tab;
-                        }
-                        // a conversation's header, members and participants name their people
-                        // whoever is around (`chat::conversation_names`)
-                        ui::chat::ConvAction::Profile(id) => {
-                            self.profile_ui.open_in(&mut self.world, crate::world::names::NameScope::Roster, id)
-                        }
-                        ui::chat::ConvAction::Contacts(c) => contact_actions.push(c),
-                        ui::chat::ConvAction::People(pa) => contacts_people.push(pa),
-                        ui::chat::ConvAction::OpenIm(id) => self.world.start_text_conference(vec![id]),
-                        ui::chat::ConvAction::StartGroupChat(group) => self.world.start_group_chat(group, true),
-                        // LLIMModel::sendTypingState: to the resident, in
-                        // the session of the two of us (agent XOR other)
-                        ui::chat::ConvAction::Typing { to, typing } => a.typing.push(NetCommand::SendImDialog {
-                            to,
-                            dialog: if typing {
-                                crate::world::IM_TYPING_START
-                            } else {
-                                crate::world::IM_TYPING_STOP
-                            },
-                            id: uuid::Uuid::from_u128(self.world.agent_id.as_u128() ^ to.as_u128()),
-                            message: "typing".to_owned(),
-                            bucket: Vec::new(),
-                        }),
-                        // the inventory's Share dialog confirms, then gives
-                        // (LLGiveInventory::doGiveInventoryItem)
-                        ui::chat::ConvAction::GiveItems { to, items } => {
-                            self.log_inventory_give_drop(&items);
-                            self.inventory_ui.dialog = Some(ui::inventory::EditDialog::Share(items, vec![to]));
-                            self.inventory_ui.share_in_session = Some(to);
-                        }
-                        // shown and in front even when already open
-                        // (LLAvatarActions::share → showInstance), else the
-                        // menu entry seems to do nothing (#627)
-                        ui::chat::ConvAction::OpenInventory => {
-                            ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
-                            self.egui_ctx
-                                .move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("inventory")));
-                        }
-                        ui::chat::ConvAction::SetOutputDevice(device) => {
-                            self.settings.audio.output_device = device;
-                            self.settings.save();
-                        }
-                        ui::chat::ConvAction::ListOutputDevices => {
-                            self.device_lister.request();
-                        }
-                        // done by the window before it returns
-                        ui::chat::ConvAction::PopOut(_) | ui::chat::ConvAction::DockBack(_) | ui::chat::ConvAction::PopOutAt(..) => {}
-                    }
-                }
-                self.panels.chat = open;
-                for group in snoozes {
-                    Self::ask_or_snooze(&self.settings, self.demo, &mut self.world, &mut self.chat_ui, group);
-                }
-                if let Some((group, minutes)) = ui::chat::snooze::dialog(&ctx, &p, &self.world, &mut self.chat_ui) {
-                    Self::snooze_group_chat(&mut self.world, &mut self.chat_ui, group, minutes.saturating_mul(60));
-                }
-                // a link's menu hid the previews of its site
-                if let Some(site) = self.chat_ui.previews.hide_site.take()
-                    && !self.settings.link_previews.hidden_sites.contains(&site)
-                {
-                    self.settings.link_previews.hidden_sites.push(site);
-                    self.settings.save();
-                }
-                // the player's own volume slider moved: the next video
-                // starts there (#848); saved with the settings, like the
-                // volumes of Sound and voice
-                if let Some(volume) = crate::link_preview::take_video_volume() {
-                    log::info!("link previews: video volume kept at {:.0} %", volume * 100.0);
-                    self.settings.link_previews.video_volume = volume;
-                }
-                // a player's cog: the video settings
-                if std::mem::take(&mut self.chat_ui.previews.open_settings) {
-                    ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
-                    self.options_ui.open_videos();
-                }
-                // the GIF picker's favourites, its last tab or its random id
-                if std::mem::take(&mut self.chat_ui.gifs.changed) {
-                    self.settings.gifs.clone_from(&self.chat_ui.gifs.settings);
-                    self.settings.save();
-                }
-                if std::mem::take(&mut self.chat_ui.gifs.open_settings) {
-                    self.chat_ui.gif_open = false;
-                    ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
-                    self.options_ui.open_gifs();
-                } // a YouTube video playing in its window, or a card's that
-                // stopped being drawn
-                self.chat_ui.previews.player_window(&ctx, &p);
-                if self.contacts_people_ui.pane_groups != pane_groups_before {
-                    self.settings.contacts.tab = u8::from(self.contacts_people_ui.pane_groups);
-                    // (demo mode: this session only, never the file)
-                    if !self.demo {
-                        self.settings.save();
-                    }
-                }
-                if self.settings.friends_list != friends_before {
-                    self.settings.save();
-                }
-                // the stitched history of a direct conversation, once read;
-                // a delete closes the window (invalidateHistory)
-                if std::mem::take(&mut self.world.chat_service.close_preview) {
-                    self.history_ui.close_stitched();
-                }
-                if let Some(id) = self.history_ui.stitched_waiting()
-                    && let Some(rows) = self.world.chat_service.take_preview(id)
-                {
-                    self.history_ui.set_stitched(
-                        crate::world::World::service_entries(&rows, self.world.agent_id, id),
-                        self.world.chat_log.dir().map(std::path::Path::to_path_buf),
-                    );
-                }
-                if let Some(ui::chat::history::HistoryAction::OpenFolder(dir)) = self.history_ui.show(
-                    &ctx,
-                    &p,
-                    icons,
-                    &mut self.emoji,
-                    &self.avatar_pics,
-                    &self.world,
-                    &mut self.chat_ui.wanted_names,
-                    &mut self.chat_ui.wanted_pics,
-                ) && let Err(e) = crate::logging::open_directory(&dir)
-                {
-                    log::warn!("cannot open the transcripts folder: {e}");
-                }
-                // their confirmations, also asked from the other menus
-                contact_actions.extend(ui::contacts::dialog_windows(
-                    &ctx,
-                    &p,
-                    &mut self.world,
-                    &mut self.contacts_ui,
-                    &self.avatar_pics,
-                ));
-                // residents added to a conversation: a conversation with one
-                // resident that became a conference closes (FSFloaterIM::
-                // addP2PSessionParticipants)
-                if let Some(closed) = self.call_invite_ui.show(&ctx, &p, &mut self.world) {
-                    self.world.leave_session(closed);
-                    self.chat_ui.forget(closed);
-                }
-                for c in contact_actions {
-                    self.on_contacts_action(c, &mut a);
-                }
+                let contacts_people = self.conversation_windows(&ctx, &p, &voice_levels, &mut a);
                 t = self.ui_parts.lap(Part::UiChat, t);
                 let second_life = self.second_life();
                 // the rows selected in People › Near you, ringed on its map
@@ -24969,72 +24824,7 @@ impl App {
                 }
                 // (and those of Conversations › Contacts, the same tab)
                 for pa in people.into_iter().chain(contacts_people) {
-                    match pa {
-                        ui::people::PeopleAction::OpenIm(id) => {
-                            self.open_conversation_to_type(id);
-                        }
-                        ui::people::PeopleAction::OfferTeleport(id) => a.offer_tp.push(id),
-                        ui::people::PeopleAction::Contacts(c) => self.on_contacts_action(c, &mut a),
-                        ui::people::PeopleAction::Profile(id) => self.profile_ui.open(&mut self.world, id),
-                        ui::people::PeopleAction::RosterProfile(id) => {
-                            self.profile_ui.open_in(&mut self.world, crate::world::names::NameScope::Roster, id);
-                        }
-                        ui::people::PeopleAction::ZoomRefused { name, why } => {
-                            let meters = |d: f32| aurora_i18n::number(f64::from(d), 0);
-                            let text = match why {
-                                ui::people::ZoomRefusal::BeyondDrawDistance { range, draw_distance } => aurora_i18n::tr!(
-                                    "radar-zoom-beyond-draw-distance",
-                                    name = name,
-                                    distance = meters(range),
-                                    draw = meters(draw_distance)
-                                ),
-                                ui::people::ZoomRefusal::Unplaced => aurora_i18n::tr!("radar-zoom-unplaced", name = name),
-                            };
-                            self.world.system_message(text);
-                        }
-                        ui::people::PeopleAction::GroupChat(id) => {
-                            self.world.ui_sounds.push(UiSound::StartIm);
-                            self.world.start_group_chat(id, true);
-                            self.show_conversations();
-                        }
-                        ui::people::PeopleAction::GroupNotices(id, on) => self.world.groups.set_accept_notices(id, on),
-                        ui::people::PeopleAction::ModifyRights { friend, rights, grant } => {
-                            self.contacts_ui.ask_modify_rights(friend, rights, grant)
-                        }
-                        ui::people::PeopleAction::PickFriend => self.contacts_ui.pick_new_friend(),
-                        ui::people::PeopleAction::ConversationLog => {
-                            ui::widgets::toggle_floater(&ctx, ui::conversation_log::WINDOW, &mut self.panels.conversation_log)
-                        }
-                        ui::people::PeopleAction::Unblock(id, name) => {
-                            self.world.unblock_row(id, &name);
-                            self.clear_local_blocks(id);
-                        }
-                        ui::people::PeopleAction::PartBlock { id, part, on } => self.set_partial_block(id, part, on),
-                        ui::people::PeopleAction::BlockByName(name) => {
-                            if let Err(e) = self.world.block(uuid::Uuid::nil(), &name, crate::world::mutes::MuteType::ByName) {
-                                self.world.system_message(e);
-                            }
-                        }
-                        ui::people::PeopleAction::BlockFlag { id, name, kind, flag, on } => {
-                            if on {
-                                if let Err(e) = self.world.block_flags(id, &name, kind, flag) {
-                                    self.world.system_message(e);
-                                }
-                            } else {
-                                self.world.unblock(id, &name, flag);
-                            }
-                        }
-                        ui::people::PeopleAction::SearchGroups => {
-                            ui::widgets::open_floater(&self.egui_ctx, ui::search::WINDOW, &mut self.panels.search);
-                            self.search_ui.open_tab(crate::world::search::Tab::Groups);
-                        }
-                        ui::people::PeopleAction::GroupData(group) => self.world.group_data.open(group, true),
-                        ui::people::PeopleAction::GroupTitle { group, role } => self.world.group_data.set_title(group, role),
-                        ui::people::PeopleAction::GroupFlags { group, notices, profile } => {
-                            self.world.groups.set_flags(group, notices, profile)
-                        }
-                        ui::people::PeopleAction::InviteToGroup(group) => self.group_profile_ui.open_with_invite(&mut self.world, group),
-                    }
+                    self.on_people_action(&ctx, pa, &mut a);
                 }
                 t = self.ui_parts.lap(Part::UiPeople, t);
                 timed!("poll_inventory_animation_stats", self.poll_inventory_animation_stats());
@@ -25189,12 +24979,7 @@ impl App {
                 }
                 self.land_moderation_ui(&ctx, &p);
                 self.god_kick_ui(&ctx, &p);
-                if self.chat_ui.close_all_dialog(&ctx, &p, &mut self.world) {
-                    self.settings.confirm_close_all_ims = false;
-                    if !self.demo {
-                        self.settings.save();
-                    }
-                }
+                self.close_all_question(&ctx, &p);
                 self.group_chat_moderation_ui(&ctx, &p);
                 self.unblock_link_question(&ctx, &p);
                 self.page_chat_question(&ctx, &p);
@@ -25283,34 +25068,7 @@ impl App {
                 if closed {
                     self.tp_failure_popup = None;
                 }
-                if let Some(ask) = self.url_confirm.as_mut()
-                    && let Some(yes) = ui::context::external_link_confirm(
-                        &ctx,
-                        &p,
-                        &ask.url,
-                        &mut ask.dont_warn,
-                        ask.danger,
-                        ask.launch,
-                        ask.says.as_deref(),
-                    )
-                    && let Some(ask) = self.url_confirm.take()
-                {
-                    let context_menu::UrlConfirm {
-                        url,
-                        dont_warn,
-                        entry,
-                        launch,
-                        ..
-                    } = ask;
-                    if yes {
-                        // (the system browser's question has no such box)
-                        if dont_warn && !launch {
-                            self.settings.warn_external_links = false;
-                            self.settings.save();
-                        }
-                        self.route_web_link(url, entry);
-                    }
-                }
+                self.link_question(&ctx, &p);
                 ui::media::show(
                     &ctx,
                     &p,
@@ -25350,204 +25108,17 @@ impl App {
                 // IM floater is closed; or its own window, `popout.rs`)
                 let mut open: Vec<uuid::Uuid> = self.chat_ui.selected.filter(|_| self.panels.chat).into_iter().collect();
                 open.extend(
-                    ui::chat::conversations_in_sight(&ctx, &self.chat_ui, false, true)
+                    ui::chat::conversations_in_sight(&ctx, &self.chat_ui, false, ui::chat::Drawn::All)
                         .into_iter()
                         .flatten(),
                 );
-                if !open.is_empty() {
-                    let seen: Vec<u64> = self
-                        .world
-                        .teleport_invites
-                        .pending_notifications()
-                        .chain(self.world.inventory_offers.pending_notifications())
-                        .filter(|(_, from)| open.contains(from))
-                        .map(|(n, _)| n)
-                        .collect();
-                    for n in self.world.notifications.list.iter_mut().filter(|n| seen.contains(&n.id)) {
-                        n.read = true;
-                    }
-                }
-                // nothing over the view in mouselook or the photo's full frame,
-                // but the scripted objects' windows in mouselook (#4363); in
-                // do not disturb only the script menus come out, in both
-                // styles (#491)
+                self.offers_in_sight(&open);
                 let aurora = self.notifications_aurora();
-                let dnd = self.world.status.dnd;
-                let full_frame = self.photo_full_frame();
-                let toasts_hidden = self.camera.mouselook() || full_frame;
-                self.world.notifications.aurora = aurora;
-                let prompt_allowed = !toasts_hidden && !dnd && self.world.notifications.started;
-                // #1404: a message to the whole region in the middle of the
-                // view, first: what residents offer waits behind it
-                // (AURORA_DEMO_REGION_MESSAGE: on for the run)
-                let region_on = self.settings.region_message_prompt || (self.demo && crate::demo::region_message::enabled());
-                let mut region_action = None;
-                let region_shown = self
-                    .region_message_prompt
-                    .next(&mut self.world.notifications, region_on, prompt_allowed);
-                if let Some((id, from)) = region_shown {
-                    let name = Some(self.world.social.display_name_of(&from))
-                        .filter(|n| n != "…")
-                        .or_else(|| self.world.avatar_name(&from));
-                    if name.is_none() {
-                        self.world.social.want_name(from);
-                    }
-                    let env = ui::region_message_prompt::PromptEnv {
-                        name,
-                        motion: !self.settings.reduce_motion,
-                    };
-                    region_action = self
-                        .region_message_prompt
-                        .show(&ctx, &p, &self.skin.icons, &self.world.notifications, id, &env);
-                }
-                // #465: a teleport offer, an offer of friendship, then a
-                // resident's gift there too, one after the other
-                let middle = prompt_allowed && region_shown.is_none();
-                self.begin_moments(ctx.input(|i| i.time));
-                self.show_preview_pictures();
-                let mut moment_answers = self.show_teleport_moment(&ctx, &p, middle);
-                moment_answers.extend(self.show_friend_moment(&ctx, &p, middle));
-                moment_answers.extend(self.show_gift_moment(&ctx, &p, middle));
-                let restart = self.restart_bell_info(&p);
-                // AURORA_DEMO_PRESENCE: a place for this run only
-                let presence_at = crate::demo::presence::position()
-                    .filter(|_| self.demo)
-                    .unwrap_or(self.settings.presence_position);
-                let classic_bars = self.bars_look().0;
-                // the center's width dragged by the user; AURORA_DEMO_NOTIF_WIDTH
-                // sets it for this run only, nothing saved
-                let demo_notif_width = self
-                    .demo
-                    .then(|| std::env::var("AURORA_DEMO_NOTIF_WIDTH").ok()?.trim().parse::<f32>().ok())
-                    .flatten()
-                    .filter(|w| w.is_finite());
-                self.notif_ui.width = demo_notif_width.unwrap_or(self.settings.notification_width);
-                let mut toast_env = ui::notifications::ToastEnv {
-                    pics: &self.avatar_pics,
-                    images: &self.ui_images,
-                    emoji: &mut self.emoji,
-                    hidden: toasts_hidden,
-                    scripts_in_view: self.camera.mouselook() && !full_frame,
-                    message_seconds: f64::from(self.settings.im_toast_seconds),
-                    tip_seconds: f64::from(self.settings.tip_toast_seconds),
-                    restart,
-                    presence_at,
-                    classic_bars,
-                    toast_gap: crate::settings::toast_gap(self.settings.toast_gap),
-                };
-                // a conversation shown again at this very frame, as the photo
-                // mode ends, is read: its message starts no card
-                self.world.acknowledge_read_messages();
-                // the cards read the world for their links' names (#898): the
-                // lists leave it while they are drawn, then come back
-                let mut list = std::mem::take(&mut self.world.notifications);
-                let mut hist = std::mem::take(&mut self.world.notification_history);
-                let (mut answers, asks) = if aurora {
-                    ui::notification_center::show(
-                        &ctx,
-                        &p,
-                        &self.skin.icons,
-                        &self.world,
-                        &mut list,
-                        &mut hist,
-                        &mut self.notif_ui,
-                        &mut toast_env,
-                        dnd,
-                    )
-                } else {
-                    ui::notifications::show(
-                        &ctx,
-                        &p,
-                        &self.skin.icons,
-                        &self.world,
-                        &mut list,
-                        &mut hist,
-                        &mut self.notif_ui,
-                        &mut toast_env,
-                        dnd,
-                    )
-                };
-                self.world.notifications = list;
-                self.world.notification_history = hist;
-                // the grip moved the center's width: kept, and saved when released
-                let width_committed = std::mem::take(&mut self.notif_ui.width_committed);
-                if demo_notif_width.is_none() {
-                    self.settings.notification_width = self.notif_ui.width;
-                    if width_committed {
-                        self.settings.save();
-                    }
-                }
+                self.notifications_ui(&ctx, &p);
                 // the region restart over the toasts, under the open list
                 self.show_region_restart(&ctx, &p);
                 self.show_link_health(&ctx, &p);
                 self.order_region_restart(&ctx, aurora);
-                for ask in asks {
-                    self.on_notification_ask(&ctx, ask);
-                }
-                answers.extend(moment_answers);
-                match region_action {
-                    Some(ui::region_message_prompt::PromptAction::Answer(id, r)) => answers.push((id, r)),
-                    Some(ui::region_message_prompt::PromptAction::Profile(id)) => self.profile_ui.open(&mut self.world, id),
-                    None => {}
-                }
-                let had_notifications = self.world.notifications.listed().next().is_some();
-                for (id, r) in answers {
-                    if self.region_restart_bell_answer(id, &r) {
-                        continue;
-                    }
-                    self.update_notice_answer(id, &r);
-                    if matches!(r, crate::world::notifications::Response::Open)
-                        && let Some(object) = self.world.notifications.list.iter().find_map(|n| match n.data {
-                            crate::world::notifications::Data::Delivery { object } if n.id == id => Some(object),
-                            _ => None,
-                        })
-                    {
-                        self.show_delivery(id, object);
-                        continue;
-                    }
-                    if matches!(r, crate::world::notifications::Response::Open) && self.open_room_setting(id) {
-                        let _ = self.world.respond_notification(id, r);
-                        continue;
-                    }
-                    if matches!(r, crate::world::notifications::Response::Open) {
-                        let presence = self
-                            .world
-                            .notifications
-                            .list
-                            .iter()
-                            .any(|n| n.id == id && matches!(n.data, crate::world::notifications::Data::Presence { .. }));
-                        if open_notification_to_type(&ctx, &mut self.world, &mut self.panels.chat, id).is_some() && presence {
-                            self.world.ui_sounds.push(UiSound::StartIm);
-                        }
-                        continue;
-                    }
-                    let (cmds, url) = self.world.respond_notification(id, r);
-                    for c in cmds {
-                        if matches!(c, NetCommand::AcceptLure { .. }) {
-                            self.accept_teleport_offer(id, c);
-                        } else {
-                            self.send(c);
-                        }
-                    }
-                    // only web links (llLoadURL / goto URL), opened after the user's click
-                    if let Some(u) = url.filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
-                        self.open_web_link(u, None);
-                    }
-                }
-                // an Omnifilter rule's "Gotopage" (callback_load_url ->
-                // LLWeb::loadURL): web links only, through the same link
-                // checks and browser routing as a click on "Go to page"
-                for u in self.world.take_omnifilter_urls() {
-                    if u.starts_with("https://") || u.starts_with("http://") {
-                        self.open_web_link(u, None);
-                    }
-                }
-                let listed_now = self.world.notifications.listed().next().is_some();
-                if self.notif_ui.open && ui::notifications::list_emptied(had_notifications, listed_now, self.notif_ui.center.tab) {
-                    self.notif_ui.open = false;
-                    ctx.request_repaint();
-                }
-                self.world.record_notification_history();
                 t = self.ui_parts.lap(Part::UiMenus, t);
                 // RlvUIEnabler::filterFloaterShowLoc, asked again for what the window shows
                 self.land_ui.buy_land_holds = self.buy_land_ui.open && self.buy_land_source == buy_land::BuyLandSource::Parcel;
@@ -27943,10 +27514,16 @@ impl ApplicationHandler for App {
                 }
                 self.chat_ui.gif_open = !matches!(mode, crate::demo::Gifs::NoKey | crate::demo::Gifs::Menu);
                 if mode == crate::demo::Gifs::Recent {
+                    // kept under the filter this account may use now
+                    let rating = self
+                        .settings
+                        .gifs
+                        .rating
+                        .at_most(crate::gif_search::Rating::for_access(self.world.agent_access()));
                     for n in 0..5 {
                         self.settings
                             .gifs
-                            .note_sent(crate::gif_search::Provider::Giphy, &format!("demo{n}"));
+                            .note_sent(crate::gif_search::Provider::Giphy, &format!("demo{n}"), rating);
                     }
                 }
                 self.chat_ui.gifs.demo_scene(mode);
@@ -30515,7 +30092,11 @@ impl ApplicationHandler for App {
         let page_keys = (self.web_has_focus() || self.media.focus.is_some()) && !ui::web_view::keyboard_taken(&self.egui_ctx);
         let field_keys = !chat_pass && (self.egui_ctx.egui_wants_keyboard_input() || page_keys);
         let held_repeat = matches!(&event, WindowEvent::KeyboardInput { event: ke, .. }
-            if bound_key.is_some_and(|code| self.settings.keybinds.held_repeat(ke.repeat, &Input::key(code), &self.down, field_keys)));
+        if bound_key.is_some_and(|code| {
+            let input = Input::key(code);
+            self.command_search.toggle_key_repeats(&input, ke.repeat)
+                || self.settings.keybinds.held_repeat(ke.repeat, &input, &self.down, field_keys)
+        }));
         // Keep a lens shortcut out of egui: Ctrl+0 otherwise also resets
         // the interface scale at the end of the frame.
         let key_mods = match &event {
@@ -30540,6 +30121,8 @@ impl ApplicationHandler for App {
             && !self.exit_prompt.open
             && !self.web_has_focus()
             && self.media.focus.is_none();
+        let quick_find_press = matches!((&event, bound_key), (WindowEvent::KeyboardInput { event: ke, .. }, Some(code))
+            if self.keep_quick_find_press(egui::ViewportId::ROOT, code, ke, key_mods));
         // the hidden cursor the camera holds is the tool's (cursor_hold.rs):
         // it never hovers, clicks or scrolls the windows (#1343)
         let held_pointer = self.cursor_hold.held() && cursor_hold::held_from_ui(&event);
@@ -30617,6 +30200,7 @@ impl ApplicationHandler for App {
             || chat_pass
             || web_tab
             || lens_shortcut
+            || quick_find_press
             || held_pointer
             || stationary_hidden_pointer
             || altgr_shortcut

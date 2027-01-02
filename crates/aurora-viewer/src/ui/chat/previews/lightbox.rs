@@ -98,7 +98,7 @@ impl Lightbox {
     /// allowing another window to cover both normally.
     pub fn show(&mut self, ctx: &Context, p: &Palette, bounds: Rect) -> bool {
         self.poll(ctx);
-        let owner = egui::LayerId::new(egui::Order::Middle, Id::unique("conversations"));
+        let owner = egui::LayerId::new(widgets::window_order(ctx), Id::unique("conversations"));
         let id = owner.id.with("image_enlargement");
         let layer = egui::LayerId::new(owner.order, id);
         ctx.set_sublayer(owner, layer);
@@ -115,7 +115,7 @@ impl Lightbox {
     pub fn window(&mut self, ctx: &Context, p: &Palette) -> bool {
         self.poll(ctx);
         let id = Id::unique("link_preview_image");
-        let layer = egui::LayerId::new(egui::Order::Middle, id);
+        let layer = egui::LayerId::new(widgets::window_order(ctx), id);
         if ctx.top_layer_id() == Some(layer)
             && ctx.memory(|m| m.top_modal_layer()).is_none()
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))

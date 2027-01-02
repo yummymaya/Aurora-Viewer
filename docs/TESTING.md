@@ -836,7 +836,7 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
 | `AURORA_DEMO_PHOTO_ROLL=<n>[:quick][:delete][:send][:upload][:item][:mail][:apply][:applied][:moved][:toolbar][:apart]` | The photo reel filled with `n` photos, then its quick view, a deletion asked, a photo sent again (inventory, e-mail), applied to the profile, the tray moved or the toolbar's Photo roll |
 | `AURORA_DEMO_ISOLATE=own\|pick\|hud[-panel][-opaque][-keep][-back][-close][-place][-avatar][-square]` | The photo's isolation: our avatar alone on an empty background, or an avatar or a HUD chosen with a click |
-| `AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel][:open][:menu][:replace][:folded][:favorites][:tab=…][:search=…][:set=…]` | The photo's looks stacked (Legacy, Aurora, a LUT or a creator's LUT), the last one's strength and settings, the before / after line, the filter panel and its cards' states |
+| `AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel[=<left>]][:open][:menu][:replace][:folded][:favorites][:tab=…][:search=…][:set=…]` | The photo's looks stacked (Legacy, Aurora, a LUT or a creator's LUT), the last one's strength and settings, the before / after line, the filter panel and its cards' states |
 | `AURORA_DEMO_WORLD_LOOK=<look>[+<look>…][:window]` | The world filters switched on with those looks, on the whole 3D view outside the photo mode, and their window (see Details) |
 | `AURORA_DEMO_CONTROLS=camera\|roll\|movement\|compact\|compact-move\|compact-close\|compact-move-back\|movement-compact\|classic\|classic-compact\|views\|classic-views\|position\|classic-position\|free\|free-compact` | The Controls window open on a tab, the Legacy Viewer's two windows, a view saved and given back, the camera position window, or driving the photo window's free camera |
 | `AURORA_DEMO_CAMERA_PRESETS=save\|apply\|object\|avatar\|pick[-…]` | The viewfinder's camera presets: saved on the avatar, a place and an object, applied, or the object chosen in the scene |
@@ -1168,7 +1168,9 @@ viewfinder at frame 600 (whatever Preferences › Aurora › Photo window
 says), with the depth of field on at f/1.8 in AF-S on the Avatar area;
 words joined by `-` add to it: `essential` or `hidden` the display level,
 `menu`, `help`, `drawer` or `light` (the dock's light panel) a panel open
-(with `drawer`, `camera` or `lens` its Camera or Focus tab), `pano` the
+(with `drawer`, `camera` or `lens` its Camera or Focus tab), `custom` a
+custom size of 3840 x 2160 and `flip` the same turned by its button (the
+frame is a portrait, 9:16 is lit), `pano` the
 360° format, `mf` or `afc` the focus mode
 (`mf` focused by hand at 3.3 m, the sharp edges outlined by the focus
 peaking), `aperture` the lens ring on the aperture (thirds of a stop from
@@ -1198,7 +1200,10 @@ remembered: the log gives `photo quality: warning accepted`), `poser` the poser 
 button: its window, the joints and the gizmo drawn over the viewfinder; a
 click on a joint selects it without moving the AF point), `inventory` the
 inventory opened over it (the dock's briefcase button lit, its window above
-the dock and the bars), `interface` the photo's "Interface" on for the run
+the dock and the bars), `chat` the chat opened over it (the dock's
+speech-bubbles button lit, the Conversations window above the viewfinder,
+its field with the keyboard: Enter sends and takes no photo; the button counts
+the unread messages), `interface` the photo's "Interface" on for the run
 (greyed in the drawer: with `frozen` and `shoot`, the photo saved is the same
 with and without `inventory`), `edit` Edit on over it, one of the plaza's
 objects selected (the dock's pointer button lit, the Build window above the
@@ -1414,7 +1419,9 @@ same. At 780 they are aimed at the subject: with `viewfinder-point-focus`, the p
 focus instead of the head (the last place of each light in the line).
 `open` shows the photo window at frame 600;
 `full` the full-frame view, `full-4x5` (or `full-16x9`, `full-9x16`…) with
-those proportions, to see the mask and the guide; `save:<W>x<H>[:png|jpg|bmp][:<folder>]`
+those proportions, to see the mask and the guide, `full-custom` with a custom
+size of 3840 x 2160, its proportions locked (a format chosen in the strip
+changes the size written at the top left: 3840 x 3840 for 1:1); `save:<W>x<H>[:png|jpg|bmp][:<folder>]`
 also takes a photo of that size at `AURORA_DEMO_SNAPSHOT_FRAME` and saves
 it (in the photo folder, or `<folder>`), from the viewfinder with
 `save-viewfinder[-<words>]:…`, whose words are those of `viewfinder`. The log gives `photo: <W> x <H>
@@ -1695,7 +1702,8 @@ demo: <look> at <n> %` for each. `compare` puts the before / after line in
 the middle of the viewfinder's frame (the scene as it is on its left,
 "Before" and "After" over it); `panel` opens the viewfinder's filter panel
 on the filter's tab (`tab=legacy|aurora|luts` for another), or scrolls the
-photo window to its Filter section; `search=<text>` types a search in the
+photo window to its Filter section, and `panel=<percent>` opens it moved there
+from the window's left, nothing saved; `search=<text>` types a search in the
 panel (`search=grain` lists Fine grain, Silver black and white and Night
 vision). The depth looks (`aurora:haze`, `aurora:miniature-3d`,
 `aurora:subject`) take the viewfinder's focus: with `viewfinder-mf` the
@@ -3109,6 +3117,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_BUILD="<script>"` | Script of the build tools |
 | `AURORA_DEMO_TORTURED_PRIMS=1` | Hollow reversed sphere and ordinary prim controls |
 | `AURORA_DEMO_BEACONS=1` | Object beacons and World overlays |
+| `AURORA_DEMO_TRACK_BEACON=1\|water` | A destination beacon behind a wall, or over the lagoon |
 | `AURORA_DEMO_RENDER_TYPES=<kinds>` | Advanced › Rendering types: those kinds hidden from the start |
 | `AURORA_DEMO_UI_FEATURE=off\|cycle` | Advanced › Rendering features › UI (Ctrl+Alt+F1): the whole interface off at frame 600 (`cycle`: back at 900) |
 | `AURORA_DEMO_RELEASE_KEYS=1` | A vehicle script takes the movement keys: Advanced › Release keys enabled |
@@ -3150,6 +3159,8 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_OBJECT_EXPORT_FILE=<path>` | With the above: Save as writes that file without the file dialog |
 
 **Beacon details.** `AURORA_DEMO_BEACONS=1` adds seven labelled sources, including an invisible scripted cube. `lines`, `highlights` and `off` isolate the two render modes; `hidden-particles` keeps the source marker while hiding emitted particles. `parcels` frames the terrain boundaries and ownership colours. `owned` opens My land with an offline parcel and group contributions. `guides` adds a light prim and turns on Bounding boxes for lights, Region corners and Chat range spheres: look for the white bounds and the yellow radius box of the light, the whisper, say and shout rings around the avatar (hidden by the ground and objects in front of them), and the labelled amber beacons of the region's far corners. Check each source switch, Scripted versus Touch, width, both master switches off, and closing/reopening the floater without losing the active filters. The grid check compares real sound/particle/media sources, linked children, attachments, neighbouring parcels and the personal holdings list with the Legacy Viewer.
+
+**Destination beacon details.** `AURORA_DEMO_TRACK_BEACON=1` sets, at frame 400, a destination beacon 8 m behind a grey wall and turns the camera toward the wall: the wall and the ground hide both columns of the beacon, the red one above and the violet one below, while the pin and the label stay over everything (#6717, as LLTracker::renderBeacon in the Second Life viewer). `water` sets the beacon 1 m over the western lagoon and looks at it from the beach: the violet column stops at the water's surface. Capture after frame 420.
 
 **Rendering types details.** `AURORA_DEMO_RENDER_TYPES` takes the kinds to hide, separated by commas: `terrain`, `water`, `sky`, `clouds`, `objects`, `avatars`, `animesh`, `trees`, `grass`, `particles`, and `unloaded`, which leaves the objects not loaded (Load objects off: no prim, mesh or animated object that is not worn, while the avatars and what they wear stay) (unknown words are left aside). With `AURORA_DEMO_BARS=hidden` and a capture at frame 900: `objects` leaves the avatar on the bare terrain, the plaza's shadows gone; `avatars,animesh` leaves the name tag over an empty spot; `terrain,water` shows the sky under the plaza; `terrain,water,sky` a flat clear colour instead of the sky's gradient. Then open Advanced › Rendering types: the ticks match, and ticking back draws the kind at once. The grid check compares Develop › Rendering Types of the Legacy Viewer in a busy region (Avatars hides worn objects too; Animesh, Trees and Grass apart).
 
@@ -4447,7 +4458,7 @@ Transaction windows, with the same variable:
   the next owner.
 - `buy-empty`: offers contents that cannot be sold and disables the purchase.
 
-**`AURORA_DEMO_DIALOG=12|4|long|links|scripted|repeat|emoji|symbols`** — llDialog menu of twelve answers in
+**`AURORA_DEMO_DIALOG=12|4|long|links|url|scripted|repeat|emoji|symbols`** — llDialog menu of twelve answers in
 three columns, arranged from the bottom to the top like Firestorm; `4`: four
 answers, to check the incomplete last row; `long`: long label truncated,
 with the full text on hover. Block and Ignore buttons under the menu.
@@ -4476,7 +4487,24 @@ stay drawn and the information does not (#4363): with
 `AURORA_DEMO_CAMERA=ml` and a capture at frame 650, the newest three at
 the top right, without the "+ N more" link;
 with `AURORA_DEMO_CAMERA=ml-alt` Alt frees the cursor from frame 620 to
-click them (`alt free=true` in the log). `repeat`: a fountain's menu sent three times on one channel, once on
+click them (`alt free=true` in the log). Over the photo mode the windows
+show too while its interface does: with `AURORA_DEMO_DIALOG=4`,
+`AURORA_DEMO_SNAPSHOT=viewfinder` and a capture after frame 600, the menu
+left of the viewfinder's dock and under its histogram
+(`viewfinder-essential` too, `AURORA_DEMO_NOTIFS=legacy` as a Legacy
+toast), or left of the panel open beside the dock (`viewfinder-drawer`,
+`viewfinder-light`, and the Open shutter panel of `AURORA_DEMO_LIGHT_PAINTING=none:panel`,
+which opens at frame 605: a capture after frame 620). The filters panel steps
+aside for it when it was moved where the menu no longer fits: with
+`AURORA_DEMO_PHOTO_LOOK=Sepia:panel=10`, `AURORA_WINDOW_SIZE=900,500` and a
+capture after frame 620. With `viewfinder-hidden` the view stays clear, the menu waiting
+until the interface shows again. What else arrives waits for the end of the
+photo mode: with `AURORA_DEMO_TOASTS=click` and
+`AURORA_DEMO_SNAPSHOT=windlight-keep`, which leaves it at frame 960, a capture
+at frame 955 has no card, and one at 1010 has the two messages' and the
+group's. `url`: a
+shop's llLoadURL alone, its button pressed at frame 650: the question about an
+unknown site, over the viewfinder too. `repeat`: a fountain's menu sent three times on one channel, once on
 another, and a game table's menu on the first channel, as a HUD or vendor
 clicked several times. With Preferences › Chat › Notifications › "Script
 dialogs per object" on its default (one per channel) three stay: the
@@ -6285,7 +6313,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_TERRAIN_CROSSING=1` | Two render-origin crossings preserving the transition position (#2335) |
 | `AURORA_DEMO_PARCEL_VISIBILITY=<mode>` | Parcel content isolation and same-owner neighbours |
 | `AURORA_DEMO_PARCEL_ENV=<mode>` | Environment saved for a parcel, walking off it and back |
-| `AURORA_DEMO_PARTICLES=<mode>` | Wind and smoke particles, region wind comparison, a leash chain, a ribbon track on the ground, a worn emitter, an aura against the avatar, particle load, or an aura in a crowd beyond the particle limit |
+| `AURORA_DEMO_PARTICLES=<mode>` | Wind and smoke particles, region wind comparison, a leash chain, a ribbon track on the ground, tire marks of a blank texture, a worn emitter, an aura against the avatar, particle load, or an aura in a crowd beyond the particle limit |
 | `AURORA_DEMO_PLANAR=1` | Slabs with planar texture mapping |
 | `AURORA_DEMO_LOD_FADE=1` | Glowing spheres, tori and two Linden trees along the path, our avatar walking forward and back: their levels of detail change both ways (smooth changes, `AURORA_LOD_FADE`) |
 | `AURORA_DEMO_PBR_OVERRIDE=1` (or `alpha`) | GLTF material override (`alpha`: overrides with a zero base color alpha) |
@@ -6794,6 +6822,12 @@ both open states and the selection count. Capture at frame 620.
   low fence 1 m up. Both keep their place when the camera moves around them.
   A track that is missing, that stands half in the ground or that turns with
   the camera is a ribbon drawn facing the camera (#4995).
+  `skid`: three dark tire marks side by side on the ground, the same ribbon
+  with another texture each, from the nearest to our avatar: "Blank"
+  (`TEXTURE_BLANK`) is one unbroken line; no texture at all is a row of soft
+  dashes, one default dot per link, as in the Second Life viewer; the
+  transparent texture shows nothing. Three rows of dashes are the built-in
+  textures drawn as the default dot.
   `load`: instead, 32 more fountains in a circle around the plaza,
   that is about 4,000 live particles, to measure the `p_part_*` parts
   of the profile (combine with `AURORA_DEMO_STREAM=<n>` for the
@@ -7129,8 +7163,15 @@ both open states and the selection count. Capture at frame 620.
   `flat` keeps it off for the before / after (`demo_horizon.rs`). The camera
   stands over the sea at the demo region's southern edge, that many metres
   above the water (1 to 3000), and looks level to the south over the void
-  water. What to look at: flat, the sea runs out to the middle of the
-  picture; curved, it ends at a sharp horizon just under the middle, with
+  water. What to look at: flat, up to 512 m high (`10:flat`, `300:flat`) the
+  sea runs out to the middle of the picture; between 512 and 1,024 m
+  (`800:flat`) the far sea thins out and its straight edge shows faintly;
+  from higher (`1500:flat`, `3000:flat`) it fades softly into the sky
+  between one and four times the camera's height along the ground (1,500 m
+  to 6,000 m from 1,500 m up), with no straight edge or corner: a little sea
+  is left at the bottom of the picture. Straight down it fills the view,
+  with no round patch (no switch stands there: fly up over the region and
+  look down); curved, it ends at a sharp horizon just under the middle, with
   the sky below it (from 10 m on the Earth only ~0.1°, 2 px at 1080p; from
   300 m 0.56°; `300:1000` puts a 1,000 km planet's horizon ~25 km out, 1.4° under eye level; radii under 1,000 km are raised to it). The sea
   has no seam or step where the region's cells meet the far slabs, and
@@ -9777,6 +9818,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV=aurora[:flag…]` | Conversations in Aurora's workspace (column, head, grouped messages, members, calls), roomy or compact |
 | `AURORA_DEMO_LURE=<case>` | Teleport offers and requests received |
 | `AURORA_DEMO_MATURITY=agree\|disagree\|fail` | Maturity rating changed, the server's answer |
+| `AURORA_DEMO_ACCESS=general\|moderate\|adult` | The demo account's maturity rating, so every window that honours it shows a restricted account; `adult` (the default) leaves it to the other scenarios |
 | `AURORA_DEMO_TELEPORT_ACCESS=entry\|region\|lure[:accept]` | A teleport refused for its content rating, and its prompt |
 | `AURORA_DEMO_HOME=<outcome>[:set]` | World › Set Home to Here and the region's answer |
 | `AURORA_DEMO_USERINFO=hidden\|liaison\|opensim\|fail\|savefail` | Preferences › Privacy › Visibility, the account settings the grid keeps |
@@ -9798,6 +9840,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CHAT_INPUT=1\|long\|ime\|os-ime` | Paragraph drafts, Japanese IME composition in chat inputs, or an empty field for a real input method |
 | `AURORA_DEMO_SPELLING=1\|menu\|replace` | Misspelled words underlined in the chat bar and Conversations; their suggestions; auto-replace while typing |
 | `AURORA_DEMO_CONV_EMOJI=1` | Messages of emoji alone in the friend's conversation, drawn large (with `AURORA_DEMO_CONV`) |
+| `AURORA_DEMO_CONV_QUOTE=1` | Quoted messages in the friend's conversation, Nova's and ours (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_PREVIEWS=1\|states\|videos\|clips\|services\|links\|net` | Picture, GIF and YouTube cards; `clips` shows video files and an animated WebP; `links[:gif\|image\|video]` isolates URL actions; `services[:gyazo,…]` shows service pages and social posts; `net` uses real sites |
 | `AURORA_DEMO_PREVIEW_PLAY=card\|window` | The first video card plays by itself, in its card or in the player window |
 | `AURORA_DEMO_VIDEO_VOLUME=<0-100>` | The level a playing video starts at, as if kept from an earlier one |
@@ -12513,6 +12556,14 @@ Viewer's upload window.
   tall (2.4 times the text, sharp: the font's own bitmap), the messages
   that mix text and emoji at the text's size; in the Legacy lines every
   message at the text's size. Capture at frame 900.
+- **`AURORA_DEMO_CONV_QUOTE=1`**: with `AURORA_DEMO_CONV=aurora`,
+  `aurora:compact`, `bubbles` or `bubbles:legacy`, Nova's "Sorry about
+  yesterday!" quotes the two messages of the day before, and our "On my
+  way!" quotes her "join me" (`ui/chat/quote.rs`). What to see: the quoted lines
+  dimmed behind a bar, without their "> ", the answer under them at the
+  left of the bar; in the Compact style the quote starts on the row under
+  the name. By hand: right-click a message, Quote: the field holds
+  "> text" and the caret is on the line under it. Capture at frame 900.
 - **`AURORA_DEMO_CONV_PREVIEWS=1|states|net`**: with `AURORA_DEMO_CONV`,
   links with their cards (`link_preview.rs`, `ui/chat/previews.rs`). `1`,
   in the friend's conversation: a picture of an unknown site (its card asks
@@ -12638,7 +12689,10 @@ Viewer's upload window.
   GIF button, only the emoji one. `net`: the real services, with the keys
   entered in Preferences › Chat › GIFs (the button shows once one is
   entered); network needed, and a free test key allows about 100 requests
-  an hour. Capture at frame 900 or later.
+  an hour. The content filter never goes above the account's maturity rating
+  (#5835): with `AURORA_DEMO_ACCESS=general` it stays Strict and the
+  Preferences grey out Moderate and Relaxed, a note saying why; `moderate`
+  greys out Relaxed only. Capture at frame 900 or later.
 - **`AURORA_DEMO_CONV_SELECT=all|part`**: the Conversations window open on
   the local chat with a selection made as soon as its lines are drawn: `all`
   as Ctrl+A (every line, out of sight included), `part` from the middle of
@@ -13893,6 +13947,18 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   Adult" and the notification list shows "Maturity rating not changed".
   `fail`: the request fails, the same notice at once. A teleport asked
   meanwhile waits for the answer and is dropped on a failure.
+- **`AURORA_DEMO_ACCESS=general|moderate|adult`**: the demo account's
+  maturity rating, its ceiling and the preference it holds
+  (`agent_access_max` / `agent_region_access` of the login reply). `general`
+  and `moderate` take precedence over a lure scenario; `adult`, the default,
+  leaves the account as it is otherwise (adult, or what `AURORA_DEMO_LURE`
+  asks for). With
+  `general` the GIF filter of Preferences › Chat stays Strict, Moderate and
+  Relaxed greyed with the note under them (#5835); `moderate` greys out
+  Relaxed only. The same account shows `AURORA_DEMO_PLACES`'s badges, the
+  search's rating boxes and the teleport prompts of a restricted account.
+  Combine with `AURORA_DEMO_OPTIONS=chat:gifs` for the greyed filter (Chat ›
+  GIFs), or `AURORA_DEMO_GIFS=1` for the picker itself.
 - **`AURORA_DEMO_TELEPORT_ACCESS=entry|region|lure[:accept]`**: the demo account's
   preference is set to "General" and the demo's neighbouring regions are
   adult. At frame 700 the viewer teleports to the eastern neighbour, which
@@ -14099,7 +14165,13 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   otherwise, #1104), `friends-legacy` and `sets-legacy` (462 × 420: the
   same contents in Firestorm's look, for this run only, #4458: the names of
   Friends in the colours of their sets, and the Contact sets tab, last of
-  the six, with its set list, filter, members and buttons), `groups` (860 × 500: "No active group", Aurora Builders active,
+  the six, with its set list, filter, members and buttons),
+  `friends-invisible`, `sets-invisible` and `rows-invisible` (Friends with
+  the wolf's sheet open, Contact sets and Near you, #7784: the wolf, who
+  stands near us, is offline for the friend list, as a friend who went
+  invisible: an offline ring in the first two, the green dot in Near you,
+  where he is seen; with `AURORA_DEMO_PROFILE=wolf`, his profile says
+  offline too), `groups` (860 × 500: "No active group", Aurora Builders active,
   pinned, two notices unread and its sheet open, the market's chat
   blocked, "3 groups out of 42"; `groups-hover` puts the Northern Wolves under the pointer, its Activate out, and `groups-hover-active` the active Aurora Builders, its Deactivate), `sets` (520 × 430: Family, Clubbing and
   Shop, the wolf's nickname, a non-friend, Nova chosen with her quick
@@ -16975,7 +17047,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEMO_MEDIA_PACK=consent`, `declined`, `downloading`, `installing` or `failed` | The download's consent card, or a fixed state of the media plugins download |
 | `AURORA_MEDIA_PACK_FEED=http://127.0.0.1:<port>/` | Media plugins pack taken from a local test server |
 | `AURORA_DEMO_MUSIC=<url>`, `1` or `fade` | Music of the demo parcel |
-| `AURORA_DEMO_STREAM_TITLE=[window\|history\|text][,stop]` | Stream title window with changing titles and their history |
+| `AURORA_DEMO_STREAM_TITLE=[window\|history\|text\|notice][,stop]` | Stream title window with changing titles and their history, or the titles as notifications |
 | `AURORA_DEMO_MEDIA_FILTER=ask`, `first`, `data`, `script`, `music`, `list`, `worn` or `hud` | Media filter question or list; media on our own worn items |
 | `AURORA_DEMO_SOUND=1`, `ui`, `hud`, `wolf` or `parcel-open\|parcel-local\|parcel-source` | World/HUD/worn chime or parcel sound isolation; interface and media sounds audible (`ui`: with no chime) |
 | `AURORA_DEMO_AUDIO_SYSTEM=stuck`, `no-mic` or `no-output`, then `:<seconds>` | The PC's audio system answering nothing, without a microphone or without an output, for 20 s from the start or that long (see Details) |
@@ -17519,7 +17591,7 @@ What the inventory must show with these scenarios:
   motion as an Animation row, held in memory only. Grid validation still
   needs real pose balls, HUDs and a relog for the saved blacklist.
 
-- **`AURORA_DEMO_STREAM_TITLE=[window|history|text][,stop]`**: the demo
+- **`AURORA_DEMO_STREAM_TITLE=[window|history|text|notice][,stop]`**: the demo
   parcel's radio changes title every 6 seconds, one title too long for the
   window (it slides to show its end, waits, comes back), after five titles
   played during the loading, so the history is filled. At frame 600
@@ -17528,7 +17600,14 @@ What the inventory must show with these scenarios:
   Clear, Maximum entries, Copy), or the title alone over the
   world (`text`: drag it anywhere, right click for the history, the copy
   and the window). `stop` ends the stream after the last title: "No
-  stream playing", the history kept. No sound is played.
+  stream playing", the history kept. `notice` opens no window: each title
+  comes as a notification, as with Preferences › Sound › Music title on
+  "Notification". To do holds the song playing now only, the earlier ones
+  are in History, and the bell neither counts them nor rings; `notice,stop`
+  leaves To do without a song at the end. With `AURORA_DEMO_NOTIFS=list`
+  or `history` (Aurora's bell), `legacy-list` or `legacy-history` (the
+  Legacy one), the list opens with other notices around the song. No sound
+  is played.
 - **`AURORA_DEMO_SOUND=1|ui|hud|wolf|parcel-open|parcel-local|parcel-source`**: world sounds (looping chime) and interface
   sounds; `ui`: the interface sounds alone, with no chime in the world (in a development build, taken from the sound cache of grid
   sessions if it holds them; otherwise, and in a `--release` build, a brief

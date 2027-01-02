@@ -20,7 +20,7 @@
 //! a line, the members' panel, the rail and the window that stays in place.
 
 use super::super::sidebar::{Kind, Pinned, entry_id};
-use super::super::{ChatUi, ConvAction, show};
+use super::super::{ChatUi, ConvAction, Drawn, show};
 use crate::settings::ChatStyle;
 use crate::ui::widgets::elide_tests::{Frames, painted};
 use crate::world::{ChatKind, ChatLine, Origin, World};
@@ -306,8 +306,8 @@ fn closing_the_conversation_shown_shows_its_neighbour() {
     assert_eq!(h.st.selected, Some(first), "the last one: the one above");
 }
 
-/// The right-click menu of a message: Quote puts "> text" in the field,
-/// which takes the keyboard.
+/// The right-click menu of a message: Quote puts "> text" in the field, the
+/// answer to go on the line under it, and the field takes the keyboard.
 #[test]
 fn a_line_is_quoted_from_its_menu() {
     let mut h = Harness::new(ChatStyle::Aurora);
@@ -327,7 +327,7 @@ fn a_line_is_quoted_from_its_menu() {
     let texts = h.settle();
     h.click(last(&texts, aurora_i18n::tr!("ui-chat-quote-message")).center());
     h.settle();
-    assert_eq!(h.st.draft_mut(Some(JANE)), "> hello from Jane ");
+    assert_eq!(h.st.draft_mut(Some(JANE)), "> hello from Jane\n");
     assert!(h.frames.ctx.memory(|m| m.has_focus(egui::Id::unique(("conv_input", Some(JANE))))));
 }
 
@@ -1137,13 +1137,125 @@ fn a_conversation_the_photo_mode_hides_is_not_in_sight() {
         h.settle();
         let ctx = h.frames.ctx.clone();
         let in_sight = |h: &Harness, main_open, drawn| super::super::conversations_in_sight(&ctx, &h.st, main_open, drawn);
-        assert_eq!(in_sight(&h, true, true), [Some(JANE)], "{style:?}");
-        assert!(in_sight(&h, true, false).is_empty(), "{style:?}: Conversations left open");
+        assert_eq!(in_sight(&h, true, Drawn::All), [Some(JANE)], "{style:?}");
+        assert!(in_sight(&h, true, Drawn::None).is_empty(), "{style:?}: Conversations left open");
+        // the photo mode leaves live those of another screen alone
+        assert!(in_sight(&h, true, Drawn::Outside).is_empty(), "{style:?}: inside");
+        let window = egui::Id::unique("conversations");
+        crate::outside::set_native(&ctx, window, true);
+        assert_eq!(in_sight(&h, true, Drawn::Outside), [Some(JANE)], "{style:?}: outside");
+        crate::outside::set_native(&ctx, window, false);
         // the nearby chat in a window of its own
         h.st.popped.pop_out(None, false, false, false);
         h.settle();
-        assert_eq!(in_sight(&h, false, true), [None], "{style:?}");
-        assert!(in_sight(&h, false, false).is_empty(), "{style:?}: a window of its own left open");
+        assert_eq!(in_sight(&h, false, Drawn::All), [None], "{style:?}");
+        assert!(
+            in_sight(&h, false, Drawn::None).is_empty(),
+            "{style:?}: a window of its own left open"
+        );
+        assert!(
+            in_sight(&h, false, Drawn::Outside).is_empty(),
+            "{style:?}: a window of its own inside"
+        );
+        assert!(
+            h.st.own_window_shown(&ctx, false) && !h.st.own_window_shown(&ctx, true),
+            "{style:?}"
+        );
+    }
+}
+
+/// An offer's card is seen in the conversation shown, not in the one that
+/// Contacts stand in front of.
+#[test]
+fn a_card_behind_the_contacts_is_not_in_sight() {
+    let mut h = Harness::new(ChatStyle::Aurora);
+    h.show_contacts = true;
+    h.st.selected = Some(JANE);
+    h.st.popped.pop_out(Some(BOB), false, false, false);
+    h.settle();
+    let ctx = h.frames.ctx.clone();
+    let cards = |h: &Harness| super::super::cards_in_sight(&ctx, &h.st, true, Drawn::All);
+    assert_eq!(cards(&h), [JANE, BOB]);
+    h.st.contacts = true;
+    assert_eq!(cards(&h), [BOB], "a window of its own stays in sight");
+}
+
+/// The chat put away over the photo mode with a line left unsent: the
+/// resident written to is told that we no longer type, once.
+#[test]
+fn the_chat_put_away_over_the_photo_mode_ends_our_typing() {
+    use std::time::{Duration, Instant};
+    let mut h = Harness::new(ChatStyle::Aurora);
+    let (now, field) = (Instant::now(), |typed| super::super::typing::Field {
+        to: Some(JANE),
+        typed,
+        empty: false,
+        sent: false,
+    });
+    assert!(h.st.typing_notices().is_empty(), "nothing typed");
+    h.st.me_typing.update(now, field(true));
+    assert_eq!(h.st.me_typing.update(now + Duration::from_secs(1), field(false)), [(JANE, true)]);
+    assert_eq!(h.st.typing_notices(), [(JANE, false)]);
+    assert!(h.st.typing_notices().is_empty());
+}
+
+/// A conversation taken out of the chat of another screen shows over the
+/// picture: it is in sight there. Those open as the photo mode began are not.
+#[test]
+fn a_conversation_opened_over_the_photo_mode_is_in_sight() {
+    use crate::ui::widgets::{PhotoOwner, PhotoWindows, set_photo_windows};
+    for style in [ChatStyle::Aurora, ChatStyle::Legacy] {
+        let mut h = Harness::new(style);
+        h.open = false;
+        h.st.popped.pop_out(Some(JANE), false, false, false);
+        h.settle();
+        let ctx = h.frames.ctx.clone();
+        let in_sight = |h: &Harness| super::super::conversations_in_sight(&ctx, &h.st, false, Drawn::Outside);
+        set_photo_windows(&ctx, PhotoOwner::Chat, PhotoWindows::OutsideOnly);
+        h.settle();
+        assert!(in_sight(&h).is_empty(), "{style:?}: put away");
+        h.st.popped.pop_out(Some(BOB), false, false, false);
+        h.settle();
+        assert_eq!(in_sight(&h), [Some(BOB)], "{style:?}");
+    }
+}
+
+/// Over the photo mode the chat stands above the viewfinder, on another layer
+/// than usual (`widgets::PhotoWindows`): its field takes the keyboard as it
+/// opens, though it was left open before, and its own keys work there. As the
+/// photo mode ends, it comes back without taking the keyboard.
+#[test]
+fn the_chat_over_the_photo_mode_has_its_keyboard() {
+    use crate::ui::widgets::{PhotoOwner, PhotoWindows, set_photo_windows};
+    for style in [ChatStyle::Aurora, ChatStyle::Legacy] {
+        let mut h = Harness::new(style);
+        crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(500.0, 40.0), egui::vec2(700.0, 500.0));
+        h.st.selected = Some(JANE);
+        h.settle();
+        let ctx = h.frames.ctx.clone();
+        let focused = || ctx.memory(|m| m.focused());
+        ctx.memory_mut(|m| m.stop_text_input());
+        h.settle();
+        assert!(focused().is_none(), "{style:?}: the viewfinder's");
+
+        h.st.opens_over_photo();
+        set_photo_windows(&ctx, PhotoOwner::Chat, PhotoWindows::Raised);
+        h.settle();
+        let field = egui::Id::unique(("conv_input", Some(JANE)));
+        assert_eq!(focused(), Some(field), "{style:?}");
+        let layer = ctx.read_response(field).expect("drawn").layer_id;
+        assert_eq!(layer.order, egui::Order::Foreground, "{style:?}");
+        h.frame(key(egui::Key::Tab, egui::Modifiers::CTRL));
+        h.settle();
+        assert_ne!(h.st.selected, Some(JANE), "{style:?}: Ctrl+Tab changes conversation");
+
+        set_photo_windows(&ctx, PhotoOwner::Chat, PhotoWindows::Ordinary);
+        ctx.memory_mut(|m| m.stop_text_input());
+        // (put away over the picture before the photo mode ended)
+        h.st.opens_over_photo();
+        h.st.back_from_photo(true);
+        h.settle();
+        assert!(focused().is_none(), "{style:?}: the world's");
     }
 }
 
@@ -1199,7 +1311,7 @@ fn the_nearby_chat_drags_out_and_its_button_shows_and_hides_it() {
         assert!(h.st.nearby_apart(), "{style:?}");
         assert!(h.st.nearby_window_shown(&h.frames.ctx), "{style:?}");
         let ctx = h.frames.ctx.clone();
-        let in_sight = |h: &Harness| super::super::conversations_in_sight(&ctx, &h.st, false, true).contains(&None);
+        let in_sight = |h: &Harness| super::super::conversations_in_sight(&ctx, &h.st, false, Drawn::All).contains(&None);
         assert!(in_sight(&h), "{style:?}");
         // put away: the window is not drawn, the nearby chat out of sight
         h.st.toggle_nearby_window(&ctx);

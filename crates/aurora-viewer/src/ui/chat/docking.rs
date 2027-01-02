@@ -37,7 +37,8 @@ pub(super) fn target(ctx: &egui::Context, visible: bool) {
 /// the geometry at pointer-down, even for a fast drag in a single frame.
 pub(crate) fn title_drop(ctx: &egui::Context, p: &Palette, source: &str) -> bool {
     let window = egui::Id::unique(source);
-    let layer = egui::LayerId::new(egui::Order::Middle, window);
+    let order = crate::ui::widgets::window_order(ctx);
+    let layer = egui::LayerId::new(order, window);
     let armed_id = window.with("conversation_title_grab");
     let (pressed, down, released, escape) = ctx.input(|i| {
         (
@@ -72,7 +73,7 @@ pub(crate) fn title_drop(ctx: &egui::Context, p: &Palette, source: &str) -> bool
     let Some(pos) = ctx.pointer_interact_pos().filter(|pos| rect.contains(*pos)) else {
         return false;
     };
-    let host = egui::LayerId::new(egui::Order::Middle, egui::Id::unique("conversations"));
+    let host = egui::LayerId::new(order, egui::Id::unique("conversations"));
     if ctx.layer_id_at(pos).is_some_and(|top| top != layer && top != host) {
         return false;
     }

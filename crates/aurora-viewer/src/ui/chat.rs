@@ -96,6 +96,7 @@ mod payment_card;
 mod plain;
 pub(crate) mod popout;
 pub mod previews;
+mod quote;
 mod reorder;
 pub(crate) mod shortcuts;
 pub use reorder::Demo as ReorderDemo;
@@ -779,7 +780,7 @@ impl ChatUi {
         {
             if self.popped.contains(to) {
                 // a conversation in its own window is only there
-                if popout::in_sight(ctx, &self.popped).any(|shown| shown == to) {
+                if popout::in_sight(ctx, &self.popped, Drawn::All).any(|shown| shown == to) {
                     self.popped.raise(to, true);
                     return;
                 }
@@ -847,6 +848,52 @@ impl ChatUi {
         self.focus_request = false;
         self.conv_focus_request = false;
         self.has_focus = false;
+    }
+
+    /// Our typing notices due this frame to the resident written to
+    /// (FSFloaterIM::setTyping): (resident, typing). Asked by [`show`], and
+    /// while the photo mode shows none of the chat: the typing left there
+    /// stops.
+    pub fn typing_notices(&mut self) -> Vec<(uuid::Uuid, bool)> {
+        // (the field of the Conversations window or of a window of its own:
+        // only a drawn one leaves its frame)
+        let field = self.typing_field.take().filter(|_| self.send_typing).unwrap_or(typing::Field {
+            to: None,
+            typed: false,
+            empty: true,
+            sent: false,
+        });
+        self.me_typing.update(std::time::Instant::now(), field)
+    }
+
+    /// The photo mode ends, which showed the chat over the picture with a
+    /// flag of its own, or not at all: Conversations, `open` or not as it was
+    /// before, comes back without the keyboard, which it takes when opened.
+    pub fn back_from_photo(&mut self, open: bool) {
+        self.main_open = open;
+        self.let_keyboard_go();
+    }
+
+    /// Conversations opens over the photo mode, which hid it until now: as
+    /// when it opens anywhere, its field takes the keyboard.
+    pub fn opens_over_photo(&mut self) {
+        self.main_open = false;
+    }
+
+    /// The field of the conversation shown takes the keyboard.
+    pub fn field_wants_keyboard(&mut self) {
+        self.contacts = false;
+        self.conv_focus_request = true;
+    }
+
+    /// The nearby chat's own window shown, its field ready to type in.
+    pub fn nearby_to_type(&mut self, ctx: &egui::Context) {
+        self.raise_nearby(ctx);
+    }
+
+    /// A conversation's own window is open, outside the viewer's or inside.
+    pub fn own_window_shown(&self, ctx: &egui::Context, outside: bool) -> bool {
+        self.popped.any_open(ctx, outside)
     }
 
     /// The nearby chat is in its own window (#910): the chat island's
@@ -3593,6 +3640,15 @@ fn chat_header_name(world: &World, line: &crate::world::ChatLine, name: &str, us
     name.to_owned()
 }
 
+/// What `line_body` writes before the text of a shouted or whispered line.
+fn volume_prefix(kind: ChatKind) -> &'static str {
+    match kind.volume() {
+        Some(ChatType::Shout) => aurora_i18n::tr!("status-shouts-2"),
+        Some(ChatType::Whisper) => aurora_i18n::tr!("status-whispers-2"),
+        _ => "",
+    }
+}
+
 /// The text of a message and whether it is in italics: an emote is the
 /// sender's name in italics, a shout or a whisper says so.
 pub(crate) fn line_body(line: &crate::world::ChatLine, name: &str) -> (String, bool) {
@@ -3600,12 +3656,7 @@ pub(crate) fn line_body(line: &crate::world::ChatLine, name: &str) -> (String, b
     if emote {
         (format!("{}{}", name, &line.text[3..]), true)
     } else {
-        let prefix = match line.kind.volume() {
-            Some(ChatType::Shout) => aurora_i18n::tr!("status-shouts-2"),
-            Some(ChatType::Whisper) => aurora_i18n::tr!("status-whispers-2"),
-            _ => "",
-        };
-        (format!("{prefix}{}", line.text), false)
+        (format!("{}{}", volume_prefix(line.kind), line.text), false)
     }
 }
 
@@ -4462,19 +4513,7 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                         mark,
                     );
                 } else {
-                    chat_text_marked(
-                        ui,
-                        p,
-                        env.emoji,
-                        world,
-                        line.wording(env.names),
-                        env.want_names,
-                        &visible,
-                        size,
-                        color,
-                        emphasis,
-                        mark,
-                    );
+                    quote::message(ui, env, line, &visible, size, color, emphasis, mark);
                 }
             }
             // Aurora also offers its previews in Lines (#976), extending
@@ -5178,16 +5217,7 @@ pub fn show(
         world.start_text_conference(residents);
         st.side_filter.clear();
     }
-    // our typing notices to the resident written to (FSFloaterIM::setTyping)
-    // (the field of the Conversations window or of a window of its own: only
-    // a drawn one leaves its frame)
-    let field = st.typing_field.take().filter(|_| st.send_typing).unwrap_or(typing::Field {
-        to: None,
-        typed: false,
-        empty: true,
-        sent: false,
-    });
-    for (to, typing) in st.me_typing.update(std::time::Instant::now(), field) {
+    for (to, typing) in st.typing_notices() {
         actions.push(ConvAction::Typing { to, typing });
     }
     actions
@@ -5599,7 +5629,7 @@ pub fn local_chat_shown(ctx: &egui::Context, st: &ChatUi) -> bool {
     let minimized = ctx
         .data_mut(|d| d.get_persisted::<bool>(egui::Id::unique(("conversations", "minimized"))))
         .unwrap_or(false);
-    (!st.contacts && st.selected.is_none() && !minimized) || popout::in_sight(ctx, &st.popped).any(|c| c.is_none())
+    (!st.contacts && st.selected.is_none() && !minimized) || popout::in_sight(ctx, &st.popped, Drawn::All).any(|c| c.is_none())
 }
 
 /// The nearby history hides the overlay independently of its container
@@ -5624,15 +5654,45 @@ pub fn demo_place_window(ctx: &egui::Context, conversation: Option<uuid::Uuid>, 
 /// Conversations window shows while `main_open` and not minimized, and
 /// those of the windows of their own not minimized (FSFloaterIM::getVisible:
 /// a torn-off floater is visible on its own). None while the windows are not
-/// `drawn` (`App::windows_drawn`): the photo mode, the Director's playback
-/// and "UI off" leave them open behind the picture.
-pub fn conversations_in_sight(ctx: &egui::Context, st: &ChatUi, main_open: bool, drawn: bool) -> Vec<Option<uuid::Uuid>> {
-    if !drawn {
-        return Vec::new();
-    }
+/// `drawn` (`App::chat_drawn`): the photo mode, the Director's playback and
+/// "UI off" leave them open behind the picture.
+pub fn conversations_in_sight(ctx: &egui::Context, st: &ChatUi, main_open: bool, drawn: Drawn) -> Vec<Option<uuid::Uuid>> {
     let minimized = super::widgets::floater_minimized(ctx, "conversations");
-    let main = (main_open && !minimized).then_some(st.selected);
-    main.into_iter().chain(popout::in_sight(ctx, &st.popped)).collect()
+    let main = (main_open && !minimized && drawn.shows(ctx, "conversations")).then_some(st.selected);
+    main.into_iter().chain(popout::in_sight(ctx, &st.popped, drawn)).collect()
+}
+
+/// The conversations of `conversations_in_sight` whose cards show: not the
+/// one that Contacts stand in front of, which stays selected.
+pub fn cards_in_sight(ctx: &egui::Context, st: &ChatUi, main_open: bool, drawn: Drawn) -> Vec<uuid::Uuid> {
+    conversations_in_sight(ctx, st, main_open && !st.contacts, drawn)
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Which of the chat's open windows the frame draws.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Drawn {
+    None,
+    /// Those outside the viewer's window, and those opened from them since:
+    /// the photo mode, the chat not asked for over the picture
+    /// (app/photo_chat.rs).
+    Outside,
+    All,
+}
+
+impl Drawn {
+    fn shows(self, ctx: &egui::Context, floater: &str) -> bool {
+        match self {
+            Drawn::None => false,
+            Drawn::Outside => {
+                let id = egui::Id::unique(floater);
+                crate::outside::native(ctx, id) || !super::widgets::photo_keeps_away(ctx, super::widgets::PhotoOwner::Chat, id)
+            }
+            Drawn::All => true,
+        }
+    }
 }
 
 /// The sender of a bubble line: the avatar's profile picture (initials while

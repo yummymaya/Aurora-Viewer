@@ -55,7 +55,7 @@ impl Shown {
                     let ctx = ui.ctx().clone();
                     crate::ui::layout::set_work_area(&ctx, room);
                     crate::ui::layout::set_move_area(&ctx, room);
-                    set_photo_windows(&ctx, how);
+                    set_photo_windows(&ctx, PhotoOwner::Inventory, how);
                     let mut floater = Floater::new(WINDOW, "Test", at, egui::vec2(300.0, 200.0));
                     if let Some(order) = order {
                         floater.order = order;
@@ -64,7 +64,7 @@ impl Shown {
                         *bodies += 1;
                         ui.label("body");
                     });
-                    set_photo_windows(&ctx, PhotoWindows::Ordinary);
+                    set_photo_windows(&ctx, PhotoOwner::Inventory, PhotoWindows::Ordinary);
                 },
             );
             let _ = crate::ui::login::test_output(output);
@@ -132,6 +132,23 @@ fn a_window_opened_since_shows_with_outside_only() {
     bring_floater_front(&w.ctx, WINDOW);
     w.frames(PhotoWindows::OutsideOnly);
     assert!(w.drawn(Order::Foreground));
+}
+
+/// The chat over the picture while the inventory is on a second screen: what
+/// that one opens shows, and its windows inside stay put away.
+#[test]
+fn each_owner_puts_its_own_windows_away() {
+    let mut w = Shown::new(None);
+    w.frames(PhotoWindows::OutsideOnly);
+    assert!(!w.drawn(Order::Foreground), "open before: put away");
+    w.open = false;
+    w.frames(PhotoWindows::OutsideOnly);
+    w.open = true;
+    for _ in 0..2 {
+        set_photo_windows(&w.ctx, PhotoOwner::Chat, PhotoWindows::Raised);
+        w.frames(PhotoWindows::OutsideOnly);
+        assert!(w.drawn(Order::Foreground), "opened since");
+    }
 }
 
 #[test]

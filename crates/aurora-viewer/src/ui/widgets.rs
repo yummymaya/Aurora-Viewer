@@ -3245,7 +3245,7 @@ pub fn hide_windows(ctx: &egui::Context, hide: bool, keep: HideKeep) {
 /// Where the windows drawn from now on go, the photo mode being open: its
 /// viewfinder covers the picture, and its controls sit in the `Foreground`
 /// layer. The frame that draws windows there sets it before them and puts
-/// `Ordinary` back after (app/photo_inventory.rs).
+/// `Ordinary` back after (app/photo_inventory.rs, app/photo_chat.rs).
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub(crate) enum PhotoWindows {
     /// As outside the photo mode.
@@ -3259,6 +3259,16 @@ pub(crate) enum PhotoWindows {
     OutsideOnly,
 }
 
+/// Whose windows the photo mode draws: each has its own `PhotoWindows`, and
+/// puts away its own.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum PhotoOwner {
+    #[default]
+    Inventory,
+    Edit,
+    Chat,
+}
+
 /// The windows inside the viewer's `PhotoWindows::OutsideOnly` keeps out of
 /// sight: those open on the frame it began (`capture`).
 #[derive(Clone)]
@@ -3267,8 +3277,8 @@ struct PutAway {
     ids: std::collections::HashSet<egui::Id>,
 }
 
-fn put_away_id() -> egui::Id {
-    egui::Id::unique("aurora_photo_put_away")
+fn put_away_id(owner: PhotoOwner) -> egui::Id {
+    egui::Id::unique(("aurora_photo_put_away", owner))
 }
 
 /// The window `id`, `open` inside the viewer's or not, is kept out of sight
@@ -3276,7 +3286,8 @@ fn put_away_id() -> egui::Id {
 fn put_away(ctx: &egui::Context, id: egui::Id, open: bool) -> bool {
     let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|d| {
-        let mut state = d.get_temp::<PutAway>(put_away_id()).unwrap_or(PutAway {
+        let (owner, _) = d.get_temp::<(PhotoOwner, PhotoWindows)>(photo_windows_id()).unwrap_or_default();
+        let mut state = d.get_temp::<PutAway>(put_away_id(owner)).unwrap_or(PutAway {
             capture: frame,
             ids: Default::default(),
         });
@@ -3290,9 +3301,16 @@ fn put_away(ctx: &egui::Context, id: egui::Id, open: bool) -> bool {
         } else {
             state.ids.contains(&id)
         };
-        d.insert_temp(put_away_id(), state);
+        d.insert_temp(put_away_id(owner), state);
         hidden
     })
+}
+
+/// An open window of `owner`'s, inside the viewer's, is one that
+/// `PhotoWindows::OutsideOnly` keeps out of sight, as it was last drawn.
+pub(crate) fn photo_keeps_away(ctx: &egui::Context, owner: PhotoOwner, id: egui::Id) -> bool {
+    ctx.data(|d| d.get_temp::<PutAway>(put_away_id(owner)))
+        .is_none_or(|state| state.ids.contains(&id))
 }
 
 fn photo_outside_id() -> egui::Id {
@@ -3303,30 +3321,34 @@ fn photo_windows_id() -> egui::Id {
     egui::Id::unique("aurora_photo_windows")
 }
 
-pub(crate) fn set_photo_windows(ctx: &egui::Context, how: PhotoWindows) {
+pub(crate) fn set_photo_windows(ctx: &egui::Context, owner: PhotoOwner, how: PhotoWindows) {
     ctx.data_mut(|d| {
-        d.insert_temp(photo_windows_id(), how);
+        d.insert_temp(photo_windows_id(), (owner, how));
         if how == PhotoWindows::Raised {
             // (all shown: those left open are put away anew afterwards)
-            d.remove::<PutAway>(put_away_id());
+            d.remove::<PutAway>(put_away_id(owner));
         }
     });
 }
 
 fn photo_windows(ctx: &egui::Context) -> PhotoWindows {
-    ctx.data(|d| d.get_temp(photo_windows_id())).unwrap_or_default()
+    ctx.data(|d| d.get_temp::<(PhotoOwner, PhotoWindows)>(photo_windows_id()))
+        .unwrap_or_default()
+        .1
 }
 
 /// The photo mode is over: the next one starts anew (`PhotoWindows`).
 pub(crate) fn end_photo_windows(ctx: &egui::Context) {
     ctx.data_mut(|d| {
-        d.remove::<PutAway>(put_away_id());
+        for owner in [PhotoOwner::Inventory, PhotoOwner::Edit, PhotoOwner::Chat] {
+            d.remove::<PutAway>(put_away_id(owner));
+        }
         d.remove::<std::collections::HashSet<egui::ViewportId>>(photo_outside_id());
     });
 }
 
 /// `viewport` is the window, outside the viewer's, of one drawn for the photo
-/// mode with `set_photo_windows`: the inventory's.
+/// mode with `set_photo_windows`: the inventory's, the chat's.
 pub(crate) fn photo_window_outside(ctx: &egui::Context, viewport: egui::ViewportId) -> bool {
     ctx.data(|d| d.get_temp::<std::collections::HashSet<egui::ViewportId>>(photo_outside_id()))
         .is_some_and(|known| known.contains(&viewport))
@@ -5145,8 +5167,10 @@ pub fn icon_toggle_sized(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, 
     sized_icon_button(ui, p, icon, tip, true, on, side)
 }
 
+pub(super) const SMALL_ICON_BUTTON_SIDE: f32 = 20.0;
+
 fn small_icon_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool, on: bool) -> bool {
-    sized_icon_button(ui, p, icon, tip, enabled, on, 20.0)
+    sized_icon_button(ui, p, icon, tip, enabled, on, SMALL_ICON_BUTTON_SIDE)
 }
 
 fn sized_icon_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool, on: bool, side: f32) -> bool {

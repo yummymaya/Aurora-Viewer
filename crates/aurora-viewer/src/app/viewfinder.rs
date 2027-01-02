@@ -1321,6 +1321,8 @@ impl App {
             posing: self.ik_editor.open && self.ik_editor.posing(),
             inventory: self.photo_inventory_facts().button(),
             edit: self.photo_edit_button(),
+            chat: self.snapshots.chat_over.lit(self.photo_chat_facts()),
+            unread: self.world.conversations_badge(),
             reel: &reel,
             placed: self.placed_view(),
             painting: self.painting_here(),
@@ -1389,6 +1391,7 @@ impl App {
                         crate::ui::widgets::open_floater(ctx, window, &mut self.ik_editor.open);
                     }
                 }
+                Out::Chat => self.photo_chat_toggle(),
                 Out::Inventory => self.photo_inventory_toggle(),
                 Out::Edit => self.photo_edit_toggle(),
                 Out::LightSettings => self.light_settings(),

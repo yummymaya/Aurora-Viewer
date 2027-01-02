@@ -12,7 +12,7 @@ use super::*;
 use crate::build::{BuildSettings, BuildTool, Tool};
 use crate::theme::Palette;
 use crate::ui::viewfinder::DockTool;
-use crate::ui::widgets::PhotoWindows;
+use crate::ui::widgets::{PhotoOwner, PhotoWindows};
 
 /// The Build tools and the photo mode. Never saved.
 #[derive(Default)]
@@ -315,10 +315,10 @@ impl App {
         // (the viewfinder's first line says that a click focuses)
         self.snapshots.vf.hinted = true;
         self.photo_windows_room(ctx);
-        ui::widgets::set_photo_windows(ctx, PhotoWindows::Raised);
+        ui::widgets::set_photo_windows(ctx, PhotoOwner::Edit, PhotoWindows::Raised);
         self.build_windows(ctx, p, &mut contents_actions);
         self.build_questions_over_photo(ctx, p);
-        ui::widgets::set_photo_windows(ctx, PhotoWindows::Ordinary);
+        ui::widgets::set_photo_windows(ctx, PhotoOwner::Edit, PhotoWindows::Ordinary);
         for action in contents_actions {
             self.apply_contents_action(action);
         }

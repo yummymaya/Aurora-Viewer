@@ -432,7 +432,10 @@ impl Previews {
         }
         if window {
             self.image_window = Some(view);
-            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("link_preview_image")));
+            ctx.move_to_top(egui::LayerId::new(
+                crate::ui::widgets::window_order(ctx),
+                egui::Id::unique("link_preview_image"),
+            ));
         } else {
             self.lightbox = Some(view);
         }
@@ -648,6 +651,15 @@ impl Previews {
     /// Closes the video `play_video` started.
     pub fn stop_own_video(&mut self) {
         if self.own_video_playing() {
+            self.playing = None;
+        }
+    }
+
+    /// The chat leaves the photo mode's picture: the video of one of its
+    /// cards stops, as when its conversation closes (`player_window`, which
+    /// is not asked meanwhile).
+    pub fn stop_card_video(&mut self) {
+        if self.playing.as_ref().is_some_and(|v| !v.window) {
             self.playing = None;
         }
     }
@@ -1720,6 +1732,18 @@ mod tests {
 
     /// A video keeps its shape in its card (#848): a landscape one as wide
     /// as the card, an upright one as tall as the card is wide.
+    #[test]
+    fn a_card_s_video_stops_with_the_chat_not_the_one_in_a_window() {
+        let mut pv = Previews::default();
+        pv.stop_card_video();
+        assert!(pv.play_video("abcdefghijk", 0, ""));
+        pv.stop_card_video();
+        assert!(pv.playing(), "in its own window");
+        pv.playing.as_mut().expect("playing").window = false;
+        pv.stop_card_video();
+        assert!(!pv.playing(), "in its card");
+    }
+
     #[test]
     fn videos_keep_their_shape_in_their_card() {
         assert_eq!(video_size(320.0, 16.0 / 9.0), Vec2::new(320.0, 180.0));

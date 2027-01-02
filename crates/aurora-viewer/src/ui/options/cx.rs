@@ -1149,6 +1149,25 @@ impl<'a> Cx<'a> {
         if self.mode != Mode::Show || self.pick.is_some() {
             return;
         }
+        self.text_line(text);
+    }
+
+    /// `note` for the row just declared, wherever that row was drawn: in the
+    /// search, in the modified view and borrowed too. `before` is `drawn`
+    /// from before the row: a row not drawn has no note (nor has the command
+    /// palette's, a control in its slot).
+    pub fn note_where_drawn(&mut self, before: usize, text: &str) {
+        if self.drawn == before {
+            return;
+        }
+        // (a borrowed row leaves the block around it open)
+        if self.pick.is_none() {
+            self.end_block();
+        }
+        self.text_line(text);
+    }
+
+    fn text_line(&mut self, text: &str) {
         self.end_line();
         let x = self.ui.available_rect_before_wrap().left() + GUTTER + self.grid.indent;
         self.ui.horizontal(|ui| {
@@ -1668,6 +1687,27 @@ impl<'a> Cx<'a> {
             self.wide();
         }
         self.steady().row(label, hint, f, |ui, s| super::segmented(ui, &p, get(s), choices))
+    }
+
+    /// `choice` whose choices with a reason cannot be picked: greyed, the
+    /// reason on hover. `shown` is the choice lit, which may be one the
+    /// setting does not hold (the account's content access holds it below
+    /// the setting, #5835); a made choice stores its value.
+    pub fn choice_blocked<T: PartialEq + Copy + Clone>(
+        &mut self,
+        label: &str,
+        hint: &str,
+        f: &F<T>,
+        shown: T,
+        choices: &[(T, &str, bool, Option<&str>)],
+    ) -> bool {
+        let (p, get) = (self.p, f.get_mut);
+        let words: Vec<&str> = choices.iter().map(|(_, l, _, _)| *l).collect();
+        self.keywords(&words.join(" "));
+        if super::segmented_blocked_width(self.ui, choices) > 230.0 {
+            self.wide();
+        }
+        self.row(label, hint, f, |ui, s| super::segmented_blocked(ui, &p, get(s), shown, choices))
     }
 
     /// A colour.

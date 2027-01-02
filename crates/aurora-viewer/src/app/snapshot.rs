@@ -666,6 +666,8 @@ pub(super) struct Snapshots {
     pub(super) isolation_aside: Option<snapshot::isolate::Isolation>,
     /// The inventory asked for over the picture (`app::photo_inventory`).
     pub(super) inventory_over: super::photo_inventory::PhotoInventory,
+    /// The chat asked for over the picture (`app::photo_chat`).
+    pub(super) chat_over: super::photo_chat::PhotoChat,
     /// The Build tools over it (app/photo_edit.rs).
     pub(super) edit: super::photo_edit::PhotoEdit,
 }
@@ -992,6 +994,14 @@ struct DemoTight {
     base: Option<u64>,
 }
 
+/// The demo's typed size: 3840 x 2160 in 16:9, its proportions locked.
+fn demo_custom_size(s: &mut snapshot::Settings) {
+    s.resolution = snapshot::Resolution::Custom;
+    s.keep_ratio = true;
+    s.custom = [3840, 2160];
+    s.set_aspect(snapshot::Aspect::R16x9, (1920, 1080));
+}
+
 struct DemoPhoto {
     frame: u64,
     /// AURORA_DEMO_SNAPSHOT_EVERY=<frames>: the photo saved again every
@@ -1001,6 +1011,9 @@ struct DemoPhoto {
     save: Option<((u32, u32), snapshot::FileFormat, Option<PathBuf>)>,
     full_frame: bool,
     aspect: Option<snapshot::Aspect>,
+    /// AURORA_DEMO_SNAPSHOT=full-custom: the full-frame view with a typed
+    /// size, its proportions locked.
+    custom: bool,
     inventory: Option<DemoInventory>,
     /// AURORA_DEMO_SNAPSHOT=profile | profile-fail: posted to the demo's
     /// web profile (which refuses it with -fail).
@@ -1050,6 +1063,9 @@ struct DemoViewfinder {
     tab: crate::ui::snapshot::Tab,
     /// The 360° format.
     pano: bool,
+    /// A typed size of 3840 x 2160, its proportions locked: as it is
+    /// (false), or turned by its button (true).
+    custom: Option<bool>,
     /// The lens ring on the aperture.
     aperture: bool,
     light: bool,
@@ -1078,6 +1094,8 @@ struct DemoViewfinder {
     poser: bool,
     /// The inventory opened over it (the dock's Inventory, #2349).
     inventory: bool,
+    /// `chat`: the chat over the picture (app/photo_chat.rs).
+    chat: bool,
     /// Edit on, with an object selected (the dock's Edit).
     edit: bool,
     /// The dock's right-click menu open.
@@ -1287,6 +1305,7 @@ impl Default for Snapshots {
             isolate_hover: None,
             isolation_aside: None,
             inventory_over: Default::default(),
+            chat_over: Default::default(),
             edit: Default::default(),
         }
     }
@@ -3089,6 +3108,7 @@ impl App {
         }
         let (full_frame, facts) = (self.photo_full_frame(), self.photo_inventory_facts());
         self.snapshots.inventory_over.follow(full_frame, facts);
+        self.photo_chat_follow(full_frame);
         self.photo_edit_follow();
         if !full_frame {
             crate::ui::widgets::end_photo_windows(&self.egui_ctx);
@@ -3629,7 +3649,7 @@ impl App {
         }
     }
 
-    /// AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel]
+    /// AURORA_DEMO_PHOTO_LOOK=<look>[+<look>…][:<percent>][:compare][:panel[=<left>]]
     /// [:open][:menu][:replace][:folded][:favorites]
     /// [:tab=legacy|aurora|luts][:search=<text>][:set=<n>,<v>,…], with
     /// AURORA_DEMO_SNAPSHOT: the looks stacked in that order (`Sepia`,
@@ -3688,6 +3708,12 @@ impl App {
                     };
                 }
                 Some(("search", text)) => ui.query = text.to_owned(),
+                Some(("panel", left)) => {
+                    self.snapshots.vf.looks = true;
+                    self.snapshots.vf.hinted = true;
+                    self.snapshots.vf.looks_from = left.parse::<f32>().ok().map(|left| [left / 100.0, 0.2]);
+                    ui.reveal = true;
+                }
                 Some(("set", values)) => {
                     if let Some(layer) = s.looks.last() {
                         let values: Vec<f32> = values.split(',').filter_map(|v| v.parse().ok()).collect();
@@ -3995,14 +4021,16 @@ LUT_3D_SIZE {n}
                 &mut self.settings.camera.fov,
                 crate::camera::DEFAULT_FOV,
                 photo,
+                window,
             ));
             let editing = self.photo_editing();
             let inventory = self.snapshots.inventory_over.keeps_full_frame();
+            let chat = self.snapshots.chat_over.keeps_full_frame();
             let edit = self.snapshots.edit.keeps_full_frame(editing);
             // (a menu or a dialog over the picture, the region restart's for
             // one, is drawn after this: the press closes it alone)
             let menu = crate::ui::menu::menu_or_dialog_open(ctx);
-            if !inventory && !edit && !menu && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if !inventory && !chat && !edit && !menu && ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.snapshots.ui.full_frame = false;
             }
         } else if self.panels.snapshot {
@@ -4207,15 +4235,20 @@ LUT_3D_SIZE {n}
     /// Escape leaves the full-frame view, then brings the free camera back,
     /// instead of resetting the camera. In the viewfinder: the dock's
     /// right-click menu closes, before what Edit shows, then a menu open
-    /// closes, then the selection, Edit and the inventory over the picture,
-    /// the free camera comes
-    /// back, the first person view ends, then the photo mode closes.
+    /// closes, then the selection, Edit, the chat and the inventory over the
+    /// picture, the free camera comes back, the first person view ends, then
+    /// the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
         // (again here for a key other than Escape bound to this)
         if self.dock_menu_escape() {
             return true;
         }
         if self.photo_edit_asks() {
+            return true;
+        }
+        // a link's question over the picture reads it from egui (not with the
+        // interface off: it is not drawn)
+        if self.photo_full_frame() && self.url_confirm.is_some() && !self.interface.ui_off {
             return true;
         }
         if self.viewfinder_on() {
@@ -4239,6 +4272,8 @@ LUT_3D_SIZE {n}
                 v.open_shutter = false;
             } else if self.photo_edit_escape() {
                 // Edit's own steps, or the selection's
+            } else if self.photo_chat_escape() {
+                // the chat over the picture closes first
             } else if self.snapshots.inventory_over.escape() {
                 // the inventory over the picture closes, the shot stays
             } else if self.camera.free().is_some() {
@@ -4255,7 +4290,7 @@ LUT_3D_SIZE {n}
             if self.photo_edit_escape() {
                 return true;
             }
-            if self.snapshots.inventory_over.escape() {
+            if self.photo_chat_escape() || self.snapshots.inventory_over.escape() {
                 return true;
             }
             self.snapshots.ui.full_frame = false;
@@ -4945,6 +4980,7 @@ LUT_3D_SIZE {n}
                     help: has("help"),
                     drawer: has("drawer"),
                     pano: has("pano"),
+                    custom: (has("custom") || has("flip")).then(|| has("flip")),
                     tab: if has("camera") {
                         crate::ui::snapshot::Tab::Camera
                     } else if has("lens") {
@@ -4986,6 +5022,7 @@ LUT_3D_SIZE {n}
                     },
                     poser: has("poser"),
                     inventory: has("inventory"),
+                    chat: has("chat"),
                     edit: has("edit"),
                     dock_menu: has("dockmenu"),
                     interface: has("interface"),
@@ -5010,6 +5047,7 @@ LUT_3D_SIZE {n}
                 save,
                 full_frame: kind.starts_with("full"),
                 aspect,
+                custom: kind == "full-custom",
                 inventory,
                 profile: kind.starts_with("profile"),
                 postcard: kind.starts_with("postcard"),
@@ -5051,8 +5089,12 @@ LUT_3D_SIZE {n}
             self.panels.people = false;
             self.panels.perf = false;
             self.snapshots.ui.full_frame = demo.full_frame;
+            // (the window's size counts for its own proportions only)
             if let Some(a) = demo.aspect {
-                self.settings.snapshot.aspect = a;
+                self.settings.snapshot.set_aspect(a, (1920, 1080));
+            }
+            if demo.custom {
+                demo_custom_size(&mut self.settings.snapshot);
             }
             if let Some(inv) = &demo.inventory {
                 self.snapshots.ui.destination = Destination::Inventory;
@@ -5120,6 +5162,12 @@ LUT_3D_SIZE {n}
                 s.viewfinder.pad = v.pad;
                 s.viewfinder.timer = if v.timer { 2 } else { 0 };
                 s.viewfinder.controls = v.controls;
+                if let Some(flip) = v.custom {
+                    demo_custom_size(s);
+                    if flip {
+                        s.flip_custom((1920, 1080));
+                    }
+                }
                 if v.tilt != 0.0 {
                     self.camera.roll = v.tilt.to_radians();
                 }
@@ -5156,6 +5204,13 @@ LUT_3D_SIZE {n}
                 self.snapshots.quality_ask = v.quality_warning.then_some(QualityAsk::First);
             }
         }
+        // the dock's chat button, once the photo mode has begun
+        if self.frame_count == 604 && demo.viewfinder.as_ref().is_some_and(|v| v.chat) {
+            self.photo_chat_toggle();
+        }
+        let Some(demo) = self.snapshots.demo.as_ref() else {
+            return;
+        };
         // Edit pressed once the photo mode has begun, then an object clicked
         if self.frame_count == 604 && demo.viewfinder.as_ref().is_some_and(|v| v.edit) {
             self.photo_edit_demo();

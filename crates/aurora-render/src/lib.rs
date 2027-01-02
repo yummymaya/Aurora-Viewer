@@ -66,6 +66,7 @@ mod dedicated;
 mod device_lost;
 mod dlss;
 mod dlss_fg;
+mod dlss_start;
 mod fg_count;
 /// What the user runs to install NVIDIA's DLSS files (docs/DLSS.md).
 pub const DLSS_SETUP: &str = if cfg!(windows) { "dlss-setup.ps1" } else { "dlss-setup.sh" };
@@ -74,6 +75,13 @@ pub const DLSS_SETUP: &str = if cfg!(windows) { "dlss-setup.ps1" } else { "dlss-
 /// once the device is open.
 pub fn dlss_support() -> DlssSupport {
     dlss::support()
+}
+/// DLSS was chosen while the viewer runs, for the first time, and is not made
+/// yet: the window will stand still as NVIDIA's library starts, which
+/// Preferences says (dlss_start.rs). Never with Streamline, which does not
+/// hold it.
+pub fn dlss_starting() -> bool {
+    dlss_start::starting()
 }
 /// Tries DLSS again after Streamline refused it (Preferences' button,
 /// `DlssSupport::Failed`, or under Ray Reconstruction once refused):
@@ -342,7 +350,7 @@ pub use film_readback::{FilmFrame, FilmRequest, LIVE_FILM_FRAMES, Shutter, overl
 pub use gpu_cull::set_whole_chunk_uploads;
 pub use histogram::HISTOGRAM_BINS;
 pub use hud::HudView;
-pub use label_depth::{WORLD_OVERLAY_NEAR_W, clip_world_line, world_label_at, world_label_of, world_line_at};
+pub use label_depth::{WORLD_OVERLAY_NEAR_W, WorldMark, clip_world_line, world_label_at, world_label_of, world_line_at, world_mark};
 pub use main_thread::{GpuInfo, Renderer, VulkanLimits};
 pub use outside::{OutsideEvent, OutsideFrame, same_picture};
 /// The window's settings trace nothing for DLSS Ray Reconstruction

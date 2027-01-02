@@ -99,6 +99,9 @@ mod window_tests;
 
 /// Most friends one action applies to (MAX_FRIEND_SELECT, MAX_SELECTIONS).
 const MAX_SELECT: usize = 20;
+
+/// Their own window, torn off Conversations.
+pub(crate) const WINDOW: &str = "contacts";
 /// Width of the button column (80 px in Firestorm; French labels are longer).
 const BUTTONS_W: f32 = 96.0;
 const ROW_H: f32 = 18.0;
@@ -953,7 +956,7 @@ pub fn panel(
 /// (`widgets::closed_by_user`).
 pub fn dock_back(ctx: &egui::Context, settings: &mut ContactsSettings) {
     settings.torn_off = false;
-    widgets::closed_by_user(ctx, "contacts");
+    widgets::closed_by_user(ctx, WINDOW);
 }
 
 /// The torn-off Contacts window (floater_fs_contacts.xml, 396 × 390); its
@@ -973,11 +976,11 @@ pub fn window(
     friends: Option<super::people::FriendsPane<'_, '_>>,
     open: &mut bool,
 ) -> (Vec<ContactsAction>, Vec<super::people::PeopleAction>) {
-    let mut dock = *open && super::chat::docking::title_drop(ctx, p, "contacts");
+    let mut dock = *open && super::chat::docking::title_drop(ctx, p, WINDOW);
     let mut people = Vec::new();
     let screen = ctx.content_rect();
     let mut actions = widgets::Floater::new(
-        "contacts",
+        WINDOW,
         aurora_i18n::tr!("common-contacts"),
         egui::pos2(screen.left() + 40.0, screen.bottom() - 460.0),
         Vec2::new(430.0, 390.0),

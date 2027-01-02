@@ -251,6 +251,16 @@ impl Popped {
         self.windows.iter().any(|w| w.conversation == conversation && !w.hidden)
     }
 
+    /// One of them is open, outside the viewer's window or inside,
+    /// minimized or not.
+    pub(super) fn any_open(&self, ctx: &egui::Context, outside: bool) -> bool {
+        self.windows.iter().any(|w| {
+            !w.hidden
+                && !crate::ui::widgets::close_waits(ctx, &w.floater)
+                && crate::outside::native(ctx, egui::Id::unique(w.floater.as_str())) == outside
+        })
+    }
+
     #[cfg(test)]
     pub(super) fn raise_pending(&self, conversation: Option<Uuid>) -> bool {
         self.windows.iter().any(|w| w.conversation == conversation && w.raise)
@@ -586,7 +596,10 @@ pub(super) fn show(ctx: &egui::Context, env: Env, world: &mut World, st: &mut Ch
         if std::mem::take(&mut w.raise) {
             let mut open = true;
             crate::ui::widgets::open_floater(ctx, &w.floater, &mut open);
-            ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique(w.floater.as_str())));
+            ctx.move_to_top(egui::LayerId::new(
+                crate::ui::widgets::window_order(ctx),
+                egui::Id::unique(w.floater.as_str()),
+            ));
         }
         let (title, unread) = match w.conversation {
             None => (aurora_i18n::tr!("common-nearby-chat").to_owned(), world.chat_badge),
@@ -676,11 +689,13 @@ pub(super) fn show(ctx: &egui::Context, env: Env, world: &mut World, st: &mut Ch
 }
 
 /// The conversations in sight in their own windows: drawn, not minimized,
-/// no close waiting.
-pub(super) fn in_sight<'a>(ctx: &'a egui::Context, popped: &'a Popped) -> impl Iterator<Item = Option<Uuid>> + 'a {
+/// no close waiting. `drawn`: those of the windows outside the viewer's
+/// alone, over the photo mode.
+pub(super) fn in_sight<'a>(ctx: &'a egui::Context, popped: &'a Popped, drawn: super::Drawn) -> impl Iterator<Item = Option<Uuid>> + 'a {
     popped
         .windows
         .iter()
+        .filter(move |w| drawn.shows(ctx, &w.floater))
         .filter(|w| {
             !w.hidden && !crate::ui::widgets::floater_minimized(ctx, &w.floater) && !crate::ui::widgets::close_waits(ctx, &w.floater)
         })
@@ -2174,15 +2189,15 @@ mod tests {
         assert!(popped.shown(None));
         assert!(popped.set_hidden(None, true));
         assert!(popped.contains(None) && !popped.shown(None));
-        assert_eq!(in_sight(&ctx, &popped).count(), 0);
+        assert_eq!(in_sight(&ctx, &popped, super::super::Drawn::All).count(), 0);
         assert!(popped.raise(None, true));
         assert!(popped.shown(None) && popped.windows[0].view.conv_focus_request);
-        assert_eq!(in_sight(&ctx, &popped).collect::<Vec<_>>(), [None]);
+        assert_eq!(in_sight(&ctx, &popped, super::super::Drawn::All).collect::<Vec<_>>(), [None]);
         ctx.data_mut(|data| {
             data.insert_persisted(egui::Id::unique((floater_id(None), "minimized")), true);
         });
         assert!(
-            in_sight(&ctx, &popped).all(|conversation| conversation.is_some()),
+            in_sight(&ctx, &popped, super::super::Drawn::All).all(|conversation| conversation.is_some()),
             "a collapsed nearby-chat floater is not in sight"
         );
         popped.set_hidden(None, true);

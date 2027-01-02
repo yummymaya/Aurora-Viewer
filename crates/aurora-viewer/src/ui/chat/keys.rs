@@ -111,7 +111,7 @@ pub(super) fn handle(ctx: &egui::Context, st: &mut ChatUi, order: &[Tab], action
         actions.push(ConvAction::Close(closed));
         return;
     }
-    let layer = egui::LayerId::new(egui::Order::Middle, window);
+    let layer = egui::LayerId::new(crate::ui::widgets::window_order(ctx), window);
     let in_window = ctx
         .memory(|m| m.focused())
         .and_then(|field| ctx.read_response(field))

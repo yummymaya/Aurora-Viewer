@@ -638,6 +638,9 @@ pub struct OptionsUi {
     /// files; set by the app with the GPUs.
     pub dlss: aurora_render::DlssSupport,
     pub dlss_folder: Option<String>,
+    /// Set in a test: `aurora_render::dlss_starting`.
+    #[cfg(test)]
+    dlss_starting: bool,
     /// Whether Apple MetalFX can draw (a Mac); set by the app with the GPUs.
     pub metalfx: aurora_render::MetalFxSupport,
     /// Whether Apple MetalFX can interpolate frames (a Mac with macOS 26 or
@@ -1360,6 +1363,40 @@ fn segmented<T: PartialEq + Copy>(ui: &mut egui::Ui, p: &Palette, value: &mut T,
 /// The width a `segmented` choice takes.
 fn segmented_width<T>(ui: &egui::Ui, choices: &[(T, &str, bool)]) -> f32 {
     let options: Vec<(&str, bool)> = choices.iter().map(|(_, l, a)| (*l, *a)).collect();
+    super::widgets::segmented_size(ui, &options).x
+}
+
+/// `segmented` whose choices with a reason cannot be picked: greyed, the
+/// reason shown on hover (`combo_blocked`'s sibling). `shown` is the choice
+/// lit, which may be one the setting no longer holds when the account's
+/// content access holds the row below it (`Rating::for_access`, #5835); the
+/// setting changes only on a choice that can be made.
+fn segmented_blocked<T: PartialEq + Copy>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    value: &mut T,
+    shown: T,
+    choices: &[(T, &str, bool, Option<&str>)],
+) -> bool {
+    let options: Vec<(&str, bool)> = choices.iter().map(|(_, l, accent, _)| (*l, *accent)).collect();
+    let disabled: Vec<Option<&str>> = choices.iter().map(|(_, _, _, why)| *why).collect();
+    // the lit choice, else the first one that can be made: a `shown` outside
+    // the choices lights nothing (and would leave the row without a choice)
+    let mut i = choices
+        .iter()
+        .position(|(v, _, _, _)| *v == shown)
+        .or_else(|| choices.iter().position(|(_, _, _, why)| why.is_none()))
+        .unwrap_or(0);
+    let changed = super::widgets::segmented_with_disabled(ui, p, &mut i, &options, &disabled);
+    if changed && let Some((v, _, _, _)) = choices.get(i) {
+        *value = *v;
+    }
+    changed
+}
+
+/// The width `segmented_blocked` takes.
+fn segmented_blocked_width<T>(ui: &egui::Ui, choices: &[(T, &str, bool, Option<&str>)]) -> f32 {
+    let options: Vec<(&str, bool)> = choices.iter().map(|(_, l, a, _)| (*l, *a)).collect();
     super::widgets::segmented_size(ui, &options).x
 }
 
