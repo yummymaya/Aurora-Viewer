@@ -805,6 +805,21 @@ impl App {
                 options,
                 source,
             } => {
+                // a recompile's save of it is on its way: the region could
+                // store that older text last, so this one waits for its answer
+                if self.recompile_uploading(target) {
+                    log::info!("script editor: a save waits for the recompile's save of item {}", target.item);
+                    self.object_menu.saves_waiting.push((
+                        target,
+                        Action::Save {
+                            request,
+                            target,
+                            options,
+                            source,
+                        },
+                    ));
+                    return;
+                }
                 // LLLiveLSLEditor::saveIfNeeded: a locked attachment's script
                 // is not saved, and the editor keeps its text
                 if !self.world.rlva_can_save_script(target.object) {
@@ -854,7 +869,6 @@ impl App {
             }
             Action::Running { target, running } => {
                 self.script_editors.request_running(target, running);
-                self.recompile_run_asked(target, running);
                 if let Some(info) = self.script_info(target).filter(|i| i.can_edit) {
                     self.send(NetCommand::Build(BuildCmd::SetScriptRunning {
                         handle: info.handle,

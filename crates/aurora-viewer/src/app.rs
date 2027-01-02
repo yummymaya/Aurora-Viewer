@@ -3358,6 +3358,20 @@ impl App {
                 return;
             }
         }
+        // (not before: a Run or Stop refused above changes nothing)
+        if let NetCommand::Build(aurora_net::build::BuildCmd::SetScriptRunning {
+            object_id,
+            item_id,
+            running,
+            ..
+        }) = &cmd
+        {
+            let target = aurora_net::scripts::ScriptTarget {
+                object: *object_id,
+                item: *item_id,
+            };
+            self.recompile_run_asked(target, *running);
+        }
         // (the answer to it is told from what the region sends by itself)
         if let NetCommand::RequestObjects { handle, local_ids } | NetCommand::CheckObjects { handle, local_ids, .. } = &cmd {
             self.world.objects.asked_again(*handle, local_ids);
@@ -4812,6 +4826,8 @@ impl App {
         // doing for them goes
         self.toolbar_ui.notecards.session_ended();
         self.script_editors.disconnected();
+        // their editors keep the text, unsaved
+        self.object_menu.saves_waiting.clear();
         // the editor sync's server ends with the session
         self.editor_sync.stop();
         self.demo_script_sources.clear();
@@ -10587,7 +10603,6 @@ impl App {
                     item: *item_id,
                 };
                 self.script_editors.request_running(target, *running);
-                self.recompile_run_asked(target, *running);
             }
             // A material saved from the PBR panel: its item's rights narrowed
             // by the creation defaults for materials (LLFloaterPerms "Materials",

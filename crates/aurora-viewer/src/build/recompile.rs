@@ -252,6 +252,9 @@ pub enum Need {
 /// Which text of a script was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Revision {
+    /// The item it was read from: a listing can put another script of its
+    /// name in its place, and leave out the asset of both.
+    pub item: Uuid,
     /// Its asset as listed: nil when the listing leaves it out.
     pub asset: Uuid,
     /// The editor saves of it answered by then
@@ -284,6 +287,7 @@ struct Current {
 /// A save sent for a script of an object taken out since.
 struct LetGo {
     object: Uuid,
+    target: ScriptTarget,
     /// The object's name and the script's, for the log.
     name: String,
     script: String,
@@ -547,10 +551,28 @@ impl Recompile {
     /// be taken up again if its compile failed: the region is believed for
     /// the others, which may stop by themselves.
     pub fn run_asked(&mut self, target: ScriptTarget, on: bool) {
-        let failed = |r: &Row| r.resume || matches!(r.outcome, Some(Outcome::Failed { .. }));
-        if !on || self.rows.iter().any(|r| r.target == target && failed(r)) {
-            self.resume(target, on);
+        for row in self.rows.iter_mut().filter(|r| r.target == target) {
+            row.resume = on && (row.resume || matches!(row.outcome, Some(Outcome::Failed { .. })));
         }
+        // its save is sent: what its failure will have stopped
+        if let Some(c) = self.current.as_mut()
+            && self.rows[c.row].target == target
+        {
+            c.running = on;
+        }
+        for let_go in self.let_go.values_mut().filter(|l| l.target == target) {
+            let_go.sent.running = on;
+        }
+    }
+
+    /// A save of `target` is sent and not answered yet: another one of it
+    /// waits, as the region could store the two in either order.
+    pub fn uploading(&self, target: ScriptTarget) -> bool {
+        self.let_go.values().any(|l| l.target == target)
+            || self
+                .current
+                .as_ref()
+                .is_some_and(|c| matches!(c.stage, Stage::Saving(_)) && self.rows[c.row].target == target)
     }
 
     /// Whether `target` is to run once it compiles, as its editor's save
@@ -558,12 +580,6 @@ impl Recompile {
     pub fn resume(&mut self, target: ScriptTarget, on: bool) {
         for row in self.rows.iter_mut().filter(|r| r.target == target) {
             row.resume = on;
-        }
-        // its save is sent: what its failure will have stopped
-        if let Some(c) = self.current.as_mut()
-            && self.rows[c.row].target == target
-        {
-            c.running = on;
         }
     }
 
@@ -630,6 +646,7 @@ impl Recompile {
                         request,
                         LetGo {
                             object: id,
+                            target: self.rows[c.row].target,
                             name: object,
                             script,
                             since: Instant::now(),
@@ -1546,6 +1563,87 @@ mod tests {
         assert!(!again(q), "its editor compiled it, then it stopped");
     }
 
+    /// A Run or Stop while the save is on its way, confirmed before its
+    /// answer: what its failure takes up again, its window open or closed.
+    #[test]
+    fn a_run_or_stop_during_the_save_is_what_its_failure_takes_up() {
+        let now = Instant::now();
+        for asked in [true, false] {
+            for closed in [false, true] {
+                let mut q = queue(CompileTarget::Mono, false);
+                let (door, scripts) = object(100, &[1]);
+                let target = scripts[0].target;
+                q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+                q.listed(door, scripts);
+                q.poll(now, |_| None);
+                let [Need::Load { request, .. }] = q.poll(now, |_| Some(!asked))[..] else {
+                    panic!()
+                };
+                assert!(!q.uploading(target), "nothing is sent yet");
+                q.loaded(request, Ok("x".into()), now);
+                let [Need::Save { request, .. }] = q.poll(now, |_| Some(!asked))[..] else {
+                    panic!()
+                };
+                assert_eq!(q.running_to_save(request, None, Some(!asked)), Some(!asked));
+                if closed {
+                    assert!(q.closing());
+                }
+                let other = ScriptTarget {
+                    item: Uuid::from_u128(2),
+                    ..target
+                };
+                assert!(q.uploading(target) && !q.uploading(other));
+                q.run_asked(other, !asked);
+                q.run_asked(target, asked);
+                assert_eq!(q.sent(request).map(|s| s.running), Some(asked), "closed: {closed}");
+                assert!(q.saved(request, &saved(false, &[])));
+                assert!(!q.uploading(target), "answered");
+                if !closed {
+                    assert_eq!(q.rows[0].resumes(), asked);
+                }
+            }
+        }
+    }
+
+    /// A script that compiled is not taken up again for a Run asked since:
+    /// it may stop by itself.
+    #[test]
+    fn a_run_asked_for_a_compiled_script_leaves_the_region_believed() {
+        let now = Instant::now();
+        let (door, scripts) = object(100, &[1]);
+        let mut q = queue(CompileTarget::Mono, false);
+        q.queue_object(door, "Door".into(), CompileTarget::Mono, Redo::All);
+        q.listed(door, scripts.clone());
+        run_told(&mut q, now, false, true);
+        q.run_asked(scripts[0].target, true);
+        assert!(!q.rows[0].resumes());
+    }
+
+    /// Another script of its name took its place while its text was read,
+    /// neither listed with its asset: the text is not saved over it.
+    #[test]
+    fn a_script_replaced_under_another_item_is_read_again() {
+        let now = Instant::now();
+        let mut q = queue(CompileTarget::Mono, false);
+        q.add(q.target, [script(1, 0, true, false)]);
+        q.poll(now, |_| None);
+        let [Need::Load { request, .. }] = q.poll(now, |_| Some(true))[..] else {
+            panic!()
+        };
+        let read = revision(Uuid::nil());
+        assert!(q.reading(request, read));
+        q.loaded(request, Ok("older".into()), now);
+        let [Need::Save { request, .. }] = q.poll(now, |_| Some(true))[..] else {
+            panic!()
+        };
+        assert!(!q.outdated(request, read));
+        let other = Revision {
+            item: Uuid::from_u128(2),
+            ..read
+        };
+        assert!(q.outdated(request, other));
+    }
+
     /// A Run or Stop not confirmed yet wins over what the region says, and
     /// is what a failure then takes up again.
     #[test]
@@ -1894,7 +1992,11 @@ mod tests {
     }
 
     fn revision(asset: Uuid) -> Revision {
-        Revision { asset, saves: 0 }
+        Revision {
+            item: Uuid::from_u128(1),
+            asset,
+            saves: 0,
+        }
     }
 
     /// The first script of `q`, read from `asset`, up to its save.
@@ -1996,6 +2098,7 @@ mod tests {
         let (before, after) = (
             revision(Uuid::nil()),
             Revision {
+                item: Uuid::from_u128(1),
                 asset: Uuid::nil(),
                 saves: 1,
             },

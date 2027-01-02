@@ -56,6 +56,8 @@ pub(super) struct ObjectMenu {
     /// Recompiles whose window closed while a script's save was sent: kept
     /// until its answer comes, which is logged and keeps the new asset.
     pub(super) held: Vec<crate::build::recompile::Recompile>,
+    /// Editor saves waiting for a recompile's save of the same script.
+    pub(super) saves_waiting: Vec<(aurora_net::scripts::ScriptTarget, crate::ui::scripts::Action)>,
     /// Scripts of a recompile to open once their object is listed again.
     pub(super) opening: Vec<super::recompile::Opening>,
     /// Nearest captured owner, retained for the offline pick diagnostic.
@@ -912,6 +914,7 @@ impl App {
             .collect();
         // with no window open too: the last one may have closed on a save
         self.recompile_expire_held();
+        self.recompile_release_saves();
         if self.object_menu.queues.is_empty() {
             return;
         }

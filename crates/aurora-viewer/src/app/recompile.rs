@@ -113,6 +113,7 @@ impl App {
     /// The revision of a script as known now.
     fn script_revision(&self, target: ScriptTarget, info: &scripts::ScriptInfo) -> Revision {
         Revision {
+            item: target.item,
             asset: info.asset,
             saves: self.build.contents.editor_saves(target.object, &info.name),
         }
@@ -387,10 +388,39 @@ impl App {
         true
     }
 
-    /// A Run or Stop sent from here, for the scripts of the recompiles.
+    /// A Run or Stop sent from here, for the scripts of the recompiles, a
+    /// save held for a closed window included.
     pub(super) fn recompile_run_asked(&mut self, target: ScriptTarget, on: bool) {
-        for r in self.object_menu.queues.iter_mut().filter_map(|w| w.recompile.as_mut()) {
+        for r in self
+            .object_menu
+            .queues
+            .iter_mut()
+            .filter_map(|w| w.recompile.as_mut())
+            .chain(self.object_menu.held.iter_mut())
+        {
             r.run_asked(target, on);
+        }
+    }
+
+    /// A recompile's save of `target` is sent and not answered yet.
+    pub(super) fn recompile_uploading(&self, target: ScriptTarget) -> bool {
+        self.object_menu
+            .queues
+            .iter()
+            .filter_map(|w| w.recompile.as_ref())
+            .chain(self.object_menu.held.iter())
+            .any(|r| r.uploading(target))
+    }
+
+    /// The editor saves that waited for a recompile's save of the same
+    /// script go once it is answered (or given up).
+    pub(super) fn recompile_release_saves(&mut self) {
+        for (target, save) in std::mem::take(&mut self.object_menu.saves_waiting) {
+            if self.recompile_uploading(target) {
+                self.object_menu.saves_waiting.push((target, save));
+            } else {
+                self.apply_script_action(save);
+            }
         }
     }
 
